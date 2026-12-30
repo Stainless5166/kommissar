@@ -79,6 +79,7 @@ pub fn hostile_pdf() -> Vec<u8> {
     let fonts = "/Font<</F1 4 0 R/F2 5 0 R>>";
 
     let mut pdf = Pdf::default();
+    pdf.information(21);
     pdf.object(
         1,
         "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[8 0 R]/DR<</Font<</F1 4 0 R>>>>/DA(/F1 12 Tf 0 g)>>\
@@ -179,16 +180,18 @@ pub fn hostile_pdf() -> Vec<u8> {
     pdf.object(22, &format!("<</Unused({})>>", m("unused object")));
     pdf.finish_revision();
     pdf.stream(20, "", &page);
-    pdf.finish_revision();
-    pdf.bytes.into_bytes()
+    pdf.finish()
 }
 
-/// Writes numbered objects, with a cross-reference table per revision.
-struct Pdf {
+/// Writes a PDF from numbered objects, with a cross-reference table for each
+/// revision. Object 1 has to be the catalog.
+#[derive(Debug)]
+pub struct Pdf {
     bytes: String,
     offsets: Vec<(usize, usize)>,
     size: usize,
     previous: Option<usize>,
+    info: Option<usize>,
 }
 
 impl Default for Pdf {
@@ -198,6 +201,7 @@ impl Default for Pdf {
             offsets: vec![],
             size: 1,
             previous: None,
+            info: None,
         }
     }
 }
@@ -207,18 +211,32 @@ impl Pdf {
         self.bytes.push_str(text);
     }
 
-    fn object(&mut self, number: usize, body: &str) {
+    /// Adds an object.
+    pub fn object(&mut self, number: usize, body: &str) {
         self.offsets.push((number, self.bytes.len()));
         self.size = self.size.max(number + 1);
         self.push(&format!("{number} 0 obj\n{body}\nendobj\n"));
     }
 
-    fn stream(&mut self, number: usize, entries: &str, data: &str) {
+    /// Adds a stream. `entries` go into its dictionary, next to the length.
+    pub fn stream(&mut self, number: usize, entries: &str, data: &str) {
         let length = data.len();
         self.object(
             number,
             &format!("<<{entries}/Length {length}>>\nstream\n{data}\nendstream"),
         );
+    }
+
+    /// Names the object with the document information.
+    pub fn information(&mut self, number: usize) {
+        self.info = Some(number);
+    }
+
+    /// Ends the document and returns it.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
+        self.finish_revision();
+        self.bytes.into_bytes()
     }
 
     fn finish_revision(&mut self) {
@@ -232,9 +250,13 @@ impl Pdf {
             .previous
             .map(|at| format!("/Prev {at}"))
             .unwrap_or_default();
+        let info = self
+            .info
+            .map(|n| format!("/Info {n} 0 R"))
+            .unwrap_or_default();
         self.push(&table);
         self.push(&format!(
-            "trailer\n<</Size {}/Root 1 0 R/Info 21 0 R{previous}>>\nstartxref\n{start}\n%%EOF\n",
+            "trailer\n<</Size {}/Root 1 0 R{info}{previous}>>\nstartxref\n{start}\n%%EOF\n",
             self.size
         ));
         self.previous = Some(start);

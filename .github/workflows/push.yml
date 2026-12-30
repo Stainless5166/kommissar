@@ -1,0 +1,25 @@
+# Every push: a quick answer. No container and no tests.
+name: Push
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same clang-format as in ci/Containerfile.
+      - run: pipx install clang-format==21.1.8 && pipx install reuse==6.3.0
+      - run: ./check --quick

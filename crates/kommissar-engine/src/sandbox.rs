@@ -17,30 +17,40 @@ use seccompiler::{
 /// Most memory a worker may map.
 const MAX_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 
+/// Most processor time a worker may use, so that no document can keep one busy
+/// for ever. Far more than any that can be handled needs.
+const MAX_SECONDS: u64 = 60 * 60;
+
 /// Applies every restriction. Must be called while there is only one thread.
+///
+/// The first `files` descriptors after standard error stay open.
 ///
 /// # Errors
 /// Fails if any restriction is unavailable. The caller must then exit.
-pub fn enter() -> io::Result<()> {
-    limit_process()?;
+pub fn enter(files: u32) -> io::Result<()> {
+    limit_process(files)?;
     restrict_files()?;
     restrict_system_calls()
 }
 
-/// Closes stray files and sets resource limits.
+/// Closes stray files, except for the first `files`, and sets resource limits.
 ///
 /// # Errors
 /// Fails if a limit cannot be set.
 #[allow(unsafe_code)]
-pub fn limit_process() -> io::Result<()> {
-    // SAFETY: plain system calls. Nothing in this process owns a descriptor
-    // above 2 yet, so none is closed behind an owner's back.
+pub fn limit_process(files: u32) -> io::Result<()> {
+    // SAFETY: plain system calls. Nothing in this process owns the
+    // descriptors being closed, so none is closed behind an owner's back.
     unsafe {
-        check(libc::close_range(3, libc::c_uint::MAX, 0))?;
+        check(libc::close_range(3 + files, libc::c_uint::MAX, 0))?;
         // Core dumps and debuggers would expose document content.
         check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
     }
-    for (resource, value) in [(libc::RLIMIT_AS, MAX_MEMORY), (libc::RLIMIT_CORE, 0)] {
+    for (resource, value) in [
+        (libc::RLIMIT_AS, MAX_MEMORY),
+        (libc::RLIMIT_CPU, MAX_SECONDS),
+        (libc::RLIMIT_CORE, 0),
+    ] {
         let limit = libc::rlimit {
             rlim_cur: value,
             rlim_max: value,
@@ -119,6 +129,16 @@ pub fn restrict_system_calls() -> io::Result<()> {
     for call in [libc::SYS_mmap, libc::SYS_mprotect] {
         rules.insert(call, vec![not_executable().map_err(io::Error::other)?]);
     }
+    // Debug builds ask whether a file is open before they close it.
+    let only_asks = SeccompCondition::new(
+        1,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::Eq,
+        libc::F_GETFD as u64,
+    )
+    .and_then(|condition| SeccompRule::new(vec![condition]))
+    .map_err(io::Error::other)?;
+    rules.insert(libc::SYS_fcntl, vec![only_asks]);
     let architecture = std::env::consts::ARCH
         .try_into()
         .map_err(io::Error::other)?;

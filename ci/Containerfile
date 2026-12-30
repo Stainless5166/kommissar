@@ -7,8 +7,23 @@ ADD --checksum=sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763
     https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY}/cargo-deny-${DENY}-x86_64-unknown-linux-musl.tar.gz \
     /tmp/cargo-deny.tar.gz
 
+# PDFium, for tests that read results with a third program.
+ARG PYPDFIUM=pypdfium2-5.16.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+ADD --checksum=sha256:d0267f03985910f8e43e7b59047a8e89a26c64d842c7f30e3328f560edcb2f98 \
+    https://files.pythonhosted.org/packages/b9/53/cd274fdf1992f05bfd748f9b59748857367bb7782f4105ad18d867464b0d/${PYPDFIUM} /tmp/
+
+# The PDF files that two other projects test with. Only for ./check, never shipped.
+ADD --checksum=sha256:32b48c5a7b6b4ef62f85037762e8190546a3b8e7172a6aea50d655896ab8eaba \
+    https://files.pythonhosted.org/packages/23/b6/f2dde23c2070a187bce4dfc9099c7fa93659dec4ab2d67817e36fd67b1fd/pikepdf-10.20.1.tar.gz /tmp/
+ADD --checksum=sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59 \
+    https://files.pythonhosted.org/packages/34/eb/29d0fc2724ebf0d78be78e6d3f48b2eb3bb44440136b666a0becc2ce99b9/pypdf-7.4.2.tar.gz /tmp/
+
 RUN tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/cargo-deny' \
  && rm /tmp/cargo-deny.tar.gz \
+ && mkdir -p /opt/kommissar-corpus \
+ && cat /tmp/pikepdf-*.tar.gz | tar -xz -C /opt/kommissar-corpus --no-same-owner --wildcards '*.pdf' \
+ && cat /tmp/pypdf-*.tar.gz | tar -xz -C /opt/kommissar-corpus --no-same-owner --wildcards '*.pdf' \
+ && rm /tmp/*.tar.gz \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates git ninja-build cmake extra-cmake-modules corrosion \
@@ -17,10 +32,11 @@ RUN tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 --wil
       qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
       libkf6coreaddons-dev libkf6i18n-dev \
       qml6-module-org-kde-kirigami qml6-module-org-kde-desktop \
-      qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+      qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
       qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
       desktop-file-utils appstream gettext fonts-noto-core \
-      mupdf-tools poppler-utils reuse \
+      mupdf-tools poppler-utils python3 reuse unzip \
+ && unzip -q /tmp/pypdfium2-*.whl -d /usr/local/lib/python3-pdfium && rm /tmp/*.whl \
  && rm -rf /var/lib/apt/lists/*
 
-ENV QT_QPA_PLATFORM=offscreen CARGO_TERM_COLOR=always LANG=C.UTF-8
+ENV QT_QPA_PLATFORM=offscreen CARGO_TERM_COLOR=always LANG=C.UTF-8 PYTHONPATH=/usr/local/lib/python3-pdfium

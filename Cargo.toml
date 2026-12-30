@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Test-only and separate on purpose: the product must never depend on MuPDF.
-exclude = ["tools/mupdf-compare"]
+exclude = ["tools/mupdf-compare", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,12 +13,28 @@ repository = "https://github.com/stainless5166/kommissar"
 publish = false
 
 [workspace.dependencies]
+aho-corasick = "1.1.4"
+command-fds = "0.3.4"
+# Pre-1.0 and central to safety, so pinned exactly.
+hayro = "=0.10.0"
+hayro-interpret = "=0.10.0"
+kommissar-detect = { path = "crates/kommissar-detect" }
 kommissar-engine = { path = "crates/kommissar-engine" }
+kommissar-model = { path = "crates/kommissar-model" }
+kommissar-pdf = { path = "crates/kommissar-pdf" }
+kommissar-processors = { path = "crates/kommissar-processors" }
+kommissar-testdocs = { path = "crates/kommissar-testdocs" }
 landlock = "0.4.8"
 libc = "0.2.192"
+# Without its default features, which start threads the sandbox forbids.
+lopdf = { version = "=0.48.0", default-features = false }
+regex = "1.13.2"
 seccompiler = "0.5.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+tempfile = "3.27.0"
+toml = "1.2.3"
+unicode-normalization = "0.1.24"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -29,3 +45,7 @@ dbg_macro = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"
+
+# Document work is slow without optimisation, in tests too.
+[profile.dev.package."*"]
+opt-level = 2

@@ -31,7 +31,7 @@ private Q_SLOTS:
     void refusesOversizedMessages()
     {
         FrameReader reader;
-        reader.append(QByteArray::fromHex("01001000"));
+        reader.append(QByteArray::fromHex("01000001"));
         QVERIFY(!reader.next());
         QVERIFY(reader.isBroken());
         reader.append(frame("ignored"));

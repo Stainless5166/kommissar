@@ -15,8 +15,9 @@ How it is built is covered in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    numbers, emails and identifiers.
 4. **The user decides.** Findings are suggestions with a reason and a
    confidence. Nothing is removed without review unless a batch policy says so.
-5. **Nothing leaves the machine.** No telemetry, no cloud calls. Any model
-   download is explicit and checksum-verified.
+5. **Offline and complete by default.** No telemetry, and nothing leaves the
+   machine unless the user chooses a remote service for a stage and enters its
+   address. Any model download is explicit and checksum-verified.
 6. **Originals are never modified.** Output is always a new file.
 7. **Limits are visible.** Anything Kommissar could not inspect is reported
    as "not checked", never as "clean".
@@ -47,7 +48,8 @@ and the interface and reports must not suggest that it does.
 
 - OCR. This is important and planned as v1.1 (see "After v1"). Until then,
   scanned pages can be redacted by drawing boxes, and are reported as
-  "not checked" for text.
+  "not checked" for text. The global "OCR processor" setting exists already, but
+  its choices (built in, local Tesseract, remote service) are stand-ins.
 - Standalone images, email archives, and legacy DOC, XLS and PPT files
 - PCI DSS and secrets profiles
 - Whole-disk discovery, clipboard monitoring, and server or multi-user use
@@ -65,6 +67,8 @@ proves safety before breadth.
 - Engine protocol, version 1, and a C++ window that talks to a Rust worker
 - A single `check` command for all tests, lints, licence and vulnerability checks
   in both languages, run locally and in CI
+- CI in three levels: quick on a push, everything but the application's build on
+  a pull request, and the whole application on a release
 - Synthetic test-document generator (no real personal data, ever)
 
 **Done when** CI builds from a clean checkout and the window shows a reply
@@ -84,11 +88,36 @@ rather than relying on a library's.
 - Verification step and full rewrite of the output
 - `kommissar redact` and `kommissar verify` commands
 
+**Progress:** everything in this list is built. The application also shows hidden
+parts, and texts can be kept, removed in single places, or removed except for an
+initial. What is left is to use it on a real Plasma desktop: so far the window
+has only been tested without one.
+
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
 independent PDF readers (Poppler, PDFium and MuPDF), and the
-[MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set.
+[MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set:
+the PDF files that pypdf and pikepdf test with, as far as MuPDF can read them.
 
 ### M2: Finding people and personal data
+The scan has stages: a quick one that also sorts the pages, then a language scan
+seeded by it, with text recognition in parallel. Two reviews of the clean copy
+run in parallel, one with and one without the earlier context. They point things
+out; the user decides. See [Dataflow](docs/ARCHITECTURE.md#dataflow).
+
+Decisions get finer: for one place, a text, a person with all their data, or a
+class such as dates or invoice numbers; and to remove, to keep, or to keep in
+part, such as the initial of a last name. See
+[Decisions](docs/ARCHITECTURE.md#decisions). Single places, texts, keeping and
+initials work, and so does the grouping by person. What is missing is the
+language scan that recognises the persons, and decisions about classes.
+
+The stages are defined so that other providers can answer the same messages
+later. See [Optional services](docs/ARCHITECTURE.md#optional-services-planned).
+
+**Progress:** this flow works from end to end with a placeholder quick scan of
+four plain patterns. The language scan and text recognition are reported as not
+run.
+
 - Pattern detectors with checksum validation and surrounding-word context
 - Name detection with a local model, plus user allow and deny lists
 - Review panel: accept, reject, apply to all matches in the document
@@ -132,11 +161,17 @@ application and the command line.
 
 **v1.1: OCR and scanned documents.** Find text in scanned pages and in images
 inside documents, then erase the matching pixels and any hidden text layer.
-Three v1 decisions keep this straightforward to add:
+Four v1 decisions keep this straightforward to add:
 
 - every finding points to an area on a page, whether or not text exists there;
 - M1 already erases image pixels under an area;
-- scanned pages are identified and reported from M1 onwards.
+- scanned pages are identified and reported from M1 onwards;
+- who does it is a global setting, with an interface that every processor uses.
+
+**Later: optional services.** Text recognition, language or LLM providers, context
+from an API, and an audit server, each connected to one stage by a separate
+program. Kommissar stays complete without them. See
+[Optional services](docs/ARCHITECTURE.md#optional-services-planned).
 
 ## PDF leak checklist
 
@@ -178,7 +213,7 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 - [ ] Zero recoverable markers across all hostile document sets
 - [ ] At least 99% recall for checksummed or fixed-format identifiers
 - [ ] At least 95% recall for person names in English, with precision published
-- [ ] Every parser fuzzed in CI with no open crashes
+- [ ] Every parser fuzzed in the release run with no open crashes
 - [ ] Engine worker has no network access and no filesystem access beyond the
       files it was handed, proven by tests
 - [ ] No original file modified in any test, including crash and disk-full cases
@@ -195,14 +230,14 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 
 Decided: MuPDF is used only as an external test tool, never shipped or linked.
 OCR follows v1. Kommissar ships two binaries, one C++ and one Rust; workers may
-later be split by file type.
+later be split by file type, and optional connectors will be a program of their own.
 
 ## Main risks
 
 | Risk | Response |
 |---|---|
 | Missed personal data creates false confidence | Mandatory review, "not checked" reporting, published accuracy |
-| Our own PDF redactor misses an unusual construct | Refuse or flatten what is not understood; verify every export; compare with three other PDF readers in CI |
+| Our own PDF redactor misses an unusual construct | Refuse or flatten what is not understood; verify every export; compare with three other PDF readers in the tests |
 | `hayro` is young and its text extraction is described as experimental | Pin versions, keep it behind our own interface, contribute fixes upstream |
 | A crafted file attacks the parser | Isolated worker per document, fuzzing, resource limits |
 | Name model is too large or slow for a desktop | Optional download; patterns and lists work without it |

@@ -1,3 +1,7 @@
+#include "document.h"
+
+#include <QCommandLineParser>
+#include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -24,6 +28,12 @@ int main(int argc, char *argv[])
     about.setDesktopFileName(u"io.github.stainless5166.kommissar"_s);
     KAboutData::setApplicationData(about);
 
+    QCommandLineParser parser;
+    about.setupCommandLine(&parser);
+    parser.addPositionalArgument(u"file"_s, i18nc("@info:shell", "Document to open"));
+    parser.process(app);
+    about.processCommandLine(&parser);
+
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
         QQuickStyle::setStyle(u"org.kde.desktop"_s);
     }
@@ -37,5 +47,11 @@ int main(int argc, char *argv[])
         },
         Qt::QueuedConnection);
     engine.loadFromModule("io.github.stainless5166.kommissar", "Main");
+    const QStringList files = parser.positionalArguments();
+    if (!files.isEmpty() && !engine.rootObjects().isEmpty()) {
+        if (auto *document = engine.rootObjects().constFirst()->property("document").value<Document *>()) {
+            document->open(QUrl::fromUserInput(files.constFirst(), QDir::currentPath(), QUrl::AssumeLocalFile));
+        }
+    }
     return QGuiApplication::exec();
 }

@@ -14,9 +14,13 @@ path = "src/main.rs"
 
 [dependencies]
 kommissar-engine.workspace = true
+kommissar-model.workspace = true
+kommissar-processors.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+kommissar-testdocs.workspace = true
 
 [lints]
 workspace = true

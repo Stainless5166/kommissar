@@ -59,42 +59,42 @@ const PROBES: &[Probe] = &[
     }),
     // Everything together
     ("sandbox: ordinary work is possible", Allowed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         let data: Vec<u64> = (0..5_000_000).collect();
         let map: std::collections::HashMap<_, _> = data.iter().take(1000).map(|n| (n, n)).collect();
         println!("{}", map.len());
         data.len() == 5_000_000
     }),
     ("sandbox: opening a file", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         File::open("/etc/passwd").is_ok()
     }),
     ("sandbox: checking whether a file exists", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         fs::exists("/etc/passwd").is_ok()
     }),
     ("sandbox: TCP", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         TcpListener::bind("127.0.0.1:0").is_ok()
     }),
     ("sandbox: UDP", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         UdpSocket::bind("127.0.0.1:0").is_ok()
     }),
     ("sandbox: local sockets, including D-Bus", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         UnixStream::connect("/run/dbus/system_bus_socket").is_ok()
     }),
     ("sandbox: starting a program", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         Command::new("/bin/true").status().is_ok()
     }),
     ("sandbox: signalling another process", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         unsafe { libc::kill(1, 0) == 0 }
     }),
     ("sandbox: executable memory", Killed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         let protection = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         unsafe { libc::mmap(std::ptr::null_mut(), 4096, protection, flags, -1, 0) };
@@ -105,9 +105,20 @@ const PROBES: &[Probe] = &[
         Allowed,
         || {
             let fd = File::open("/etc/passwd").unwrap().into_raw_fd();
-            sandbox::enter().unwrap();
+            sandbox::enter(0).unwrap();
             let read = unsafe { libc::read(fd, [0u8; 8].as_mut_ptr().cast(), 8) };
             read == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+        },
+    ),
+    (
+        "sandbox: only the announced files stay open",
+        Allowed,
+        || {
+            let [first, second] = [0; 2].map(|_| File::open("/etc/passwd").unwrap().into_raw_fd());
+            assert_eq!((first, second), (3, 4));
+            sandbox::enter(1).unwrap();
+            let read = |fd| unsafe { libc::read(fd, [0u8; 8].as_mut_ptr().cast(), 8) };
+            read(first) == 8 && read(second) == -1
         },
     ),
     (
@@ -115,12 +126,12 @@ const PROBES: &[Probe] = &[
         Panicked,
         || {
             worker::hide_panic_messages();
-            sandbox::enter().unwrap();
+            sandbox::enter(0).unwrap();
             panic!("Zebedee Quill")
         },
     ),
     ("sandbox: memory use is limited", Allowed, || {
-        sandbox::enter().unwrap();
+        sandbox::enter(0).unwrap();
         Vec::<u8>::new().try_reserve_exact(5 << 30).is_err()
     }),
 ];

@@ -1,0 +1,1 @@
+{"id": 5, "method": "select", "params": {"page": 1, "from": {"x": 10.5, "y": 25.0}, "to": {"x": 60.0, "y": 40.5}}}

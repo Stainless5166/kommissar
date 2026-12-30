@@ -8,3 +8,10 @@ publish = false
 
 # Deliberately outside any parent workspace, so the product never depends on it.
 [workspace]
+
+# It looks at every pixel of hundreds of pages.
+[profile.dev]
+opt-level = 2
+
+[dependencies]
+tempfile = "3.27.0"

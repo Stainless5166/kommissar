@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Feeds the engine damaged input and looks for crashes, hangs and leaks of what
+# had to go.
+#
+#   fuzz/run [SECONDS] [TARGET...]     default: 60 seconds for every target
+#
+# Uses the stable compiler and Clang's libFuzzer, without `cargo fuzz`. Input that
+# fails is kept in build/fuzz/artifacts; run the program printed there with it to
+# repeat the failure.
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(realpath -m "../${KOMMISSAR_BUILD_DIR:-build}/fuzz")
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+
+seconds=${1:-60}
+shift || true
+targets=("$@")
+[[ $# -gt 0 ]] || targets=(content file protocol)
+
+# What `cargo fuzz` sets, without the options that need a nightly compiler. Level 2
+# instead of 4, because that takes many times longer to compile for lopdf.
+flags="--cfg fuzzing -Cpasses=sancov-module"
+for option in level=2 inline-8bit-counters pc-table trace-compares; do
+    flags+=" -Cllvm-args=-sanitizer-coverage-$option"
+done
+triple=$(rustc -vV | sed -n 's/^host: //p')
+export CXX=${CXX:-clang++}
+RUSTFLAGS=$flags cargo build --release --locked --target "$triple"
+programs=$CARGO_TARGET_DIR/$triple/release
+
+# The larger examples would only slow it down.
+mkdir -p "$work"/{artifacts,corpus/{content,file,protocol}}
+cp seeds/content/* "$work/corpus/content/"
+cargo run -q --locked --manifest-path ../Cargo.toml -p kommissar-testdocs -- "$work/corpus/file" >/dev/null
+for request in ../protocol/examples/*-request.json; do
+    # A message starts with its length, lowest byte first.
+    size=$(stat -c %s "$request")
+    printf -v length '\\x%02x' $((size & 255)) $((size >> 8 & 255)) 0 0
+    { printf "$length"; cat "$request"; } >"$work/corpus/protocol/$(basename "$request" .json)"
+done
+find "${KOMMISSAR_CORPUS:-/opt/kommissar-corpus}" -name '*.pdf' -size -40k -exec cp -t "$work/corpus/file" {} + 2>/dev/null || true
+
+jobs=()
+for target in "${targets[@]}"; do
+    # Memory as in the sandbox, and far more time than any small file needs.
+    "$programs/$target" "$work/corpus/$target" -max_total_time="$seconds" -timeout=20 \
+        -rss_limit_mb=2048 -max_len=65536 -artifact_prefix="$work/artifacts/$target-" \
+        -print_final_stats=1 -verbosity=1 >"$work/artifacts/$target.log" 2>&1 &
+    jobs+=("$!:$target")
+done
+result=0
+for job in "${jobs[@]}"; do
+    if wait "${job%%:*}"; then
+        echo "ok      ${job#*:}: $(grep -a 'number_of_executed_units' "$work/artifacts/${job#*:}.log")"
+    else
+        result=1
+        echo "FAILED  ${job#*:}"
+        grep -av '^#\|^INFO\|NEW_FUNC' "$work/artifacts/${job#*:}.log" | tail -30
+    fi
+done
+exit $result

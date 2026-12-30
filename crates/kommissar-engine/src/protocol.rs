@@ -6,16 +6,20 @@
 
 use std::io::{self, Read, Write};
 
+use kommissar_model::{
+    Job, Kind, Leftovers, Occurrences, PageSize, Position, Refusal, Rendered, Report, Scan,
+    Selection,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Version of the protocol. Both sides must use the same one.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Largest accepted message. Page images do not travel in messages.
-pub const MAX_MESSAGE: u32 = 1024 * 1024;
+pub const MAX_MESSAGE: u32 = 16 * 1024 * 1024;
 
 /// A request to the worker.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     /// Chosen by the caller and repeated in the response.
     pub id: u32,
@@ -25,7 +29,7 @@ pub struct Request {
 }
 
 /// The operations a worker can be asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Call {
     /// Must be the first request on every connection.
@@ -33,6 +37,66 @@ pub enum Call {
         /// The caller's [`PROTOCOL_VERSION`].
         protocol: u32,
     },
+    /// Opens the first file for display. Answered with the [`PageSize`] of
+    /// every page.
+    Open,
+    /// Draws a page of the first file and writes its pixels to the start of the
+    /// second one. Answered with a [`Rendered`].
+    Page {
+        /// Page number, starting at 1.
+        page: u32,
+        /// Wanted width in pixels. The result can be smaller.
+        width: u32,
+    },
+    /// Looks for a text in the first file. Answered with [`Occurrences`].
+    Find {
+        /// The text.
+        text: String,
+    },
+    /// Reads the text of the first file between two points, as when a user drags
+    /// the mouse from one to the other. Answered with a [`Selection`].
+    Select {
+        /// Page number, starting at 1.
+        page: u32,
+        /// Where the selection starts.
+        from: Position,
+        /// Where it ends. Can be before the start.
+        to: Position,
+    },
+    /// Looks for personal data in the first file. Answered with a [`Scan`].
+    Scan {
+        /// What to look for.
+        kinds: Vec<Kind>,
+    },
+    /// Redacts the first file and writes the result to the second one.
+    /// Answered with a [`Report`].
+    Redact(Job),
+    /// Searches the first file for what the job describes. Answered with
+    /// [`Leftovers`].
+    Verify(Job),
+}
+
+/// Every possible result, as sent by the worker. The caller knows from its
+/// request which one to expect.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    /// To [`Call::Hello`].
+    Hello(Hello),
+    /// To [`Call::Open`].
+    Pages(Vec<PageSize>),
+    /// To [`Call::Page`].
+    Rendered(Rendered),
+    /// To [`Call::Find`].
+    Occurrences(Occurrences),
+    /// To [`Call::Select`].
+    Selection(Selection),
+    /// To [`Call::Scan`].
+    Scan(Scan),
+    /// To [`Call::Redact`].
+    Report(Report),
+    /// To [`Call::Verify`].
+    Leftovers(Leftovers),
 }
 
 /// The worker's answer to one request.
@@ -64,6 +128,12 @@ pub enum ErrorCode {
     UnsupportedProtocol,
     /// The connection did not start with `hello`, or repeated it.
     UnexpectedRequest,
+    /// The worker was started without the files it needs, or cannot use them.
+    File,
+    /// The answer is over [`MAX_MESSAGE`]. It is never cut short instead.
+    TooManyFindings,
+    /// The document was read, but is not acceptable.
+    Refused(Refusal),
 }
 
 /// Answer to [`Call::Hello`].
@@ -76,7 +146,7 @@ pub struct Hello {
     /// Restrictions active in the worker. A worker that cannot apply all of
     /// them exits instead of answering.
     pub sandbox: Vec<String>,
-    /// File formats this worker supports. Empty until M1.
+    /// File formats this worker supports.
     pub formats: Vec<String>,
 }
 
@@ -195,6 +265,37 @@ mod tests {
         ));
         check::<Response<Hello>>(include_str!(
             "../../../protocol/examples/error-response.json"
+        ));
+        check::<Request>(include_str!(
+            "../../../protocol/examples/redact-request.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/scan-request.json"));
+        check::<Response<Scan>>(include_str!(
+            "../../../protocol/examples/scan-response.json"
+        ));
+        check::<Response<Report>>(include_str!(
+            "../../../protocol/examples/redact-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/open-request.json"));
+        check::<Response<Vec<PageSize>>>(include_str!(
+            "../../../protocol/examples/open-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/page-request.json"));
+        check::<Response<Rendered>>(include_str!(
+            "../../../protocol/examples/page-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/find-request.json"));
+        check::<Response<Occurrences>>(include_str!(
+            "../../../protocol/examples/find-response.json"
+        ));
+        check::<Request>(include_str!(
+            "../../../protocol/examples/select-request.json"
+        ));
+        check::<Response<Selection>>(include_str!(
+            "../../../protocol/examples/select-response.json"
+        ));
+        check::<Response<Report>>(include_str!(
+            "../../../protocol/examples/refused-response.json"
         ));
     }
 }

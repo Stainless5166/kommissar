@@ -1,0 +1,1 @@
+{"id": 2, "method": "scan", "params": {"kinds": ["email", "phone"]}}
