@@ -1,0 +1,200 @@
+//! Messages exchanged with a worker.
+//!
+//! Each message is a little-endian `u32` byte count followed by that many
+//! bytes of JSON. Example messages live in `protocol/examples` and are checked
+//! by both the Rust and the C++ tests.
+
+use std::io::{self, Read, Write};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// Version of the protocol. Both sides must use the same one.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Largest accepted message. Page images do not travel in messages.
+pub const MAX_MESSAGE: u32 = 1024 * 1024;
+
+/// A request to the worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// Chosen by the caller and repeated in the response.
+    pub id: u32,
+    /// What to do.
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// The operations a worker can be asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum Call {
+    /// Must be the first request on every connection.
+    Hello {
+        /// The caller's [`PROTOCOL_VERSION`].
+        protocol: u32,
+    },
+}
+
+/// The worker's answer to one request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Response<T> {
+    /// The `id` of the request being answered.
+    pub id: u32,
+    /// The result, or why there is none.
+    #[serde(flatten)]
+    pub outcome: Outcome<T>,
+}
+
+/// Success or failure of a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome<T> {
+    /// The request succeeded.
+    Result(T),
+    /// The request failed.
+    Error(ErrorCode),
+}
+
+/// Reasons a request can fail. Codes only, so that nothing from a document can
+/// reach a log or an error dialog this way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The caller speaks another protocol version.
+    UnsupportedProtocol,
+    /// The connection did not start with `hello`, or repeated it.
+    UnexpectedRequest,
+}
+
+/// Answer to [`Call::Hello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// The worker's [`PROTOCOL_VERSION`].
+    pub protocol: u32,
+    /// The worker's release version.
+    pub version: String,
+    /// Restrictions active in the worker. A worker that cannot apply all of
+    /// them exits instead of answering.
+    pub sandbox: Vec<String>,
+    /// File formats this worker supports. Empty until M1.
+    pub formats: Vec<String>,
+}
+
+/// Writes one message.
+///
+/// # Errors
+/// Fails if the message is over [`MAX_MESSAGE`] or cannot be written.
+pub fn write_message(out: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let body = serde_json::to_vec(message)?;
+    let length = u32::try_from(body.len())
+        .ok()
+        .filter(|n| *n <= MAX_MESSAGE)
+        .ok_or_else(|| invalid("message too large"))?;
+    out.write_all(&length.to_le_bytes())?;
+    out.write_all(&body)?;
+    out.flush()
+}
+
+/// Reads one message, or `None` if the other side closed the connection
+/// between messages.
+///
+/// # Errors
+/// Fails if the message is cut short, over [`MAX_MESSAGE`], or not understood.
+pub fn read_message<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>> {
+    let mut length = [0; 4];
+    let mut filled = 0;
+    while filled < length.len() {
+        match input.read(&mut length[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let length = u32::from_le_bytes(length);
+    if length > MAX_MESSAGE {
+        return Err(invalid("message too large"));
+    }
+    let mut body = vec![0; length as usize];
+    input.read_exact(&mut body)?;
+    // The parser's own error can quote the input, so it is not passed on.
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|_| invalid("message not understood"))
+}
+
+fn invalid(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello() -> Request {
+        Request {
+            id: 1,
+            call: Call::Hello { protocol: 1 },
+        }
+    }
+
+    #[test]
+    fn messages_survive_a_round_trip() {
+        let mut wire = Vec::new();
+        write_message(&mut wire, &hello()).unwrap();
+        write_message(&mut wire, &hello()).unwrap();
+        let mut input = wire.as_slice();
+        assert_eq!(read_message(&mut input).unwrap(), Some(hello()));
+        assert_eq!(read_message(&mut input).unwrap(), Some(hello()));
+        assert_eq!(read_message::<Request>(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn every_truncation_is_an_error() {
+        let mut wire = Vec::new();
+        write_message(&mut wire, &hello()).unwrap();
+        for cut in 1..wire.len() {
+            assert!(
+                read_message::<Request>(&mut &wire[..cut]).is_err(),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_messages_are_refused_before_reading_them() {
+        let wire = (MAX_MESSAGE + 1).to_le_bytes();
+        let error = read_message::<Request>(&mut wire.as_slice()).unwrap_err();
+        assert_eq!(error.to_string(), "message too large");
+        let big = "x".repeat(MAX_MESSAGE as usize);
+        assert!(write_message(&mut Vec::new(), &big).is_err());
+    }
+
+    #[test]
+    fn errors_do_not_quote_the_message() {
+        let mut wire = Vec::new();
+        write_message(&mut wire, &"Zebedee Quill").unwrap();
+        let error = read_message::<Request>(&mut wire.as_slice()).unwrap_err();
+        assert!(!format!("{error:?}").contains("Zebedee"));
+    }
+
+    /// The C++ tests read these same files.
+    #[test]
+    fn examples_match_the_rust_types() {
+        fn check<T: Serialize + DeserializeOwned>(json: &str) {
+            let typed: T = serde_json::from_str(json).unwrap();
+            let raw: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), raw);
+        }
+        check::<Request>(include_str!(
+            "../../../protocol/examples/hello-request.json"
+        ));
+        check::<Response<Hello>>(include_str!(
+            "../../../protocol/examples/hello-response.json"
+        ));
+        check::<Response<Hello>>(include_str!(
+            "../../../protocol/examples/error-response.json"
+        ));
+    }
+}

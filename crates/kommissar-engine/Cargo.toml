@@ -1,0 +1,23 @@
+[package]
+name = "kommissar-engine"
+description = "Sandboxed worker and the protocol used to talk to it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+landlock.workspace = true
+libc.workspace = true
+seccompiler.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "sandbox"
+harness = false

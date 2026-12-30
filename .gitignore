@@ -57,3 +57,6 @@ compile_commands.json
 
 # Rust
 target/
+
+# Build output
+/build/

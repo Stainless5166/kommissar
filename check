@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Runs every test, linter and analyser, and gives one pass or fail.
+#
+#   ./check               use the tools on this machine
+#   ./check --container   build and use the development container
+#
+# A missing tool counts as a failure, so a pass always means everything ran.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+
+if [[ "${1:-}" == --container ]]; then
+    engine=$(command -v podman || command -v docker) || { echo "podman or docker is needed" >&2; exit 2; }
+    "$engine" build -t kommissar-dev -f ci/Containerfile ci || exit 2
+    user=(--user "$(id -u):$(id -g)")
+    [[ "$engine" == */podman ]] && user=(--userns=keep-id)
+    mkdir -p build/container-home
+    exec "$engine" run --rm --init "${user[@]}" -v "$PWD:/src:z" -w /src \
+        -e HOME=/src/build/container-home -e KOMMISSAR_BUILD_DIR=build/container \
+        kommissar-dev ./check
+elif [[ $# -gt 0 ]]; then
+    sed -n '2,7s/^# \{0,1\}//p' "$0"
+    exit 2
+fi
+
+build=${KOMMISSAR_BUILD_DIR:-build/check}
+export CARGO_TARGET_DIR="$PWD/$build/cargo"
+export QT_QPA_PLATFORM=offscreen
+mkdir -p "$build"
+rm -f "$build"/failed.*
+
+# step NAME COMMAND... runs a check and shows its output only if it fails.
+step() {
+    local name=$1 start=$SECONDS log
+    shift
+    log="$build/step.$BASHPID.log"
+    if "$@" >"$log" 2>&1; then
+        printf 'ok      %-24s %3ds\n' "$name" $((SECONDS - start))
+    else
+        echo "$name" >>"$build/failed.$BASHPID"
+        { printf 'FAILED  %-24s %3ds\n' "$name" $((SECONDS - start)); sed 's/^/        /' "$log"; } | cat
+    fi
+    rm -f "$log"
+}
+
+rust_checks() {
+    step "rust: format"          cargo fmt --all --check
+    step "rust: clippy"          cargo clippy --workspace --all-targets --locked -- -D warnings
+    step "rust: tests"           cargo test --workspace --locked --no-fail-fast
+    step "rust: dependencies"    cargo deny --locked check
+
+    # A separate workspace, so that the product never depends on MuPDF.
+    local compare=(--manifest-path tools/mupdf-compare/Cargo.toml)
+    step "mupdf-compare: format" cargo fmt "${compare[@]}" --check
+    step "mupdf-compare: clippy" cargo clippy "${compare[@]}" --all-targets --locked -- -D warnings
+    step "mupdf-compare: tests"  cargo test "${compare[@]}" --locked --no-fail-fast
+}
+
+app_checks() {
+    local files sources cmake="$build/cmake"
+    mapfile -t files < <(find app -name '*.cpp' -o -name '*.h')
+    mapfile -t sources < <(find "$PWD/app" -name '*.cpp')
+    step "app: configure"        cmake -G Ninja -S . -B "$cmake" \
+        -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+    step "app: build"            cmake --build "$cmake"
+    step "app: format"           clang-format --dry-run --Werror "${files[@]}"
+    step "app: tests"            ctest --test-dir "$cmake" --output-on-failure --no-tests=error
+    step "app: qmllint"          cmake --build "$cmake" --target all_qmllint
+    step "app: clang-tidy"       run-clang-tidy -quiet -p "$cmake" -warnings-as-errors='*' "${sources[@]}"
+}
+
+file_checks() {
+    step "desktop file"          desktop-file-validate app/data/*.desktop
+    step "app metadata"          appstreamcli validate --no-net app/data/*.metainfo.xml
+    step "licences"              reuse lint
+}
+
+rust_checks &
+app_checks &
+file_checks &
+wait
+
+echo
+if compgen -G "$build/failed.*" >/dev/null; then
+    echo "FAILED:"
+    sed 's/^/  /' "$build"/failed.*
+    exit 1
+fi
+echo "All checks passed"

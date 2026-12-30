@@ -1,0 +1,21 @@
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  cppcoreguidelines-special-member-functions,
+  misc-const-correctness,
+  misc-unused-*,
+  modernize-*,
+  performance-*,
+  readability-braces-around-statements,
+  readability-implicit-bool-conversion,
+  -bugprone-easily-swappable-parameters,
+  -modernize-use-trailing-return-type,
+  -performance-enum-size
+HeaderFilterRegex: '/app/(src|tests)/[^/]*\.h$'
+CheckOptions:
+  readability-implicit-bool-conversion.AllowPointerConditions: true

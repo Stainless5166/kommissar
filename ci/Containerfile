@@ -1,0 +1,26 @@
+# The one environment used for development checks and CI.
+# Build: docker build -t kommissar-dev -f ci/Containerfile ci
+FROM ubuntu:26.04
+
+ARG DENY=0.22.3
+ADD --checksum=sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c \
+    https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY}/cargo-deny-${DENY}-x86_64-unknown-linux-musl.tar.gz \
+    /tmp/cargo-deny.tar.gz
+
+RUN tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/cargo-deny' \
+ && rm /tmp/cargo-deny.tar.gz \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential ca-certificates git ninja-build cmake extra-cmake-modules corrosion \
+      cargo rustc rust-clippy rustfmt \
+      clang clang-format clang-tidy \
+      qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
+      libkf6coreaddons-dev libkf6i18n-dev \
+      qml6-module-org-kde-kirigami qml6-module-org-kde-desktop \
+      qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+      qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
+      desktop-file-utils appstream gettext fonts-noto-core \
+      mupdf-tools poppler-utils reuse \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV QT_QPA_PLATFORM=offscreen CARGO_TERM_COLOR=always LANG=C.UTF-8

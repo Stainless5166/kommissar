@@ -1,0 +1,1 @@
+{"id": 1, "result": {"protocol": 1, "version": "0.1.0", "sandbox": ["landlock", "seccomp"], "formats": []}}

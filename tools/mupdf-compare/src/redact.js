@@ -7,8 +7,10 @@ var terms = scriptArgs.slice(2);
 for (var n = 0; n < doc.countPages(); ++n) {
 	var page = doc.loadPage(n);
 	var found = false;
+	// Not page.search(): in MuPDF 1.27 that always returns nothing.
+	var text = page.toStructuredText("");
 	terms.forEach(function (term) {
-		page.search(term, 1000).forEach(function (hit) {
+		text.search(term).forEach(function (hit) {
 			page.createAnnotation("Redact").setQuadPoints(hit);
 			found = true;
 			hit.forEach(function (q) {

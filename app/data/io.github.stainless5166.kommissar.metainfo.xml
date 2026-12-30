@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stainless5166.kommissar</id>
+  <name>Kommissar</name>
+  <summary>Find and remove personal data in documents</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.stainless5166">
+    <name>Kommissar contributors</name>
+  </developer>
+  <description>
+    <p>Kommissar finds personal data in documents and makes a clean copy that has been checked for leftovers. It works entirely on your own computer.</p>
+    <p>This is an early development version and cannot open documents yet.</p>
+  </description>
+  <launchable type="desktop-id">io.github.stainless5166.kommissar.desktop</launchable>
+  <url type="homepage">https://github.com/stainless5166/kommissar</url>
+  <url type="bugtracker">https://github.com/stainless5166/kommissar/issues</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>kommissar-gui</binary>
+    <binary>kommissar</binary>
+  </provides>
+</component>

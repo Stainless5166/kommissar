@@ -1,0 +1,20 @@
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["GPL-3.0-only", "Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# MuPDF is a test tool only and must never be linked.
+deny = ["mupdf", "mupdf-sys"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
