@@ -45,8 +45,9 @@ and the interface and reports must not suggest that it does.
 
 ### Not in v1
 
-- OCR. Scanned pages can be redacted by drawing boxes, and are reported as
-  "not checked" for text. OCR is the first candidate for v1.1.
+- OCR. This is important and planned as v1.1 (see "After v1"). Until then,
+  scanned pages can be redacted by drawing boxes, and are reported as
+  "not checked" for text.
 - Standalone images, email archives, and legacy DOC, XLS and PPT files
 - PCI DSS and secrets profiles
 - Whole-disk discovery, clipboard monitoring, and server or multi-user use
@@ -69,13 +70,22 @@ proves safety before breadth.
 from a sandboxed worker.
 
 ### M1: PDF redaction by hand
+The largest and riskiest milestone, because Kommissar has its own PDF redactor
+rather than relying on a library's.
+
 - Open and view a PDF; select text or draw a box; export
+- Remove individual glyphs without moving the text around them, including in
+  nested content blocks (form XObjects)
+- Erase image pixels and vector artwork under a box
+- Where a page uses something the redactor cannot rewrite safely, refuse, or
+  offer to replace that page with a flattened picture
 - Removal across every place listed under "PDF leak checklist" below
 - Verification step and full rewrite of the output
 - `kommissar redact` and `kommissar verify` commands
 
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
-independent PDF readers.
+independent PDF readers (Poppler, PDFium and MuPDF), and the
+[MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set.
 
 ### M2: Finding people and personal data
 - Pattern detectors with checksum validation and surrounding-word context
@@ -117,6 +127,16 @@ application and the command line.
 
 **Done when** the release checklist below is fully met.
 
+## After v1
+
+**v1.1: OCR and scanned documents.** Find text in scanned pages and in images
+inside documents, then erase the matching pixels and any hidden text layer.
+Three v1 decisions keep this straightforward to add:
+
+- every finding points to an area on a page, whether or not text exists there;
+- M1 already erases image pixels under an area;
+- scanned pages are identified and reported from M1 onwards.
+
 ## PDF leak checklist
 
 M1 must handle each of these, with a test for each:
@@ -141,8 +161,14 @@ A throwaway test planted one fake name throughout a PDF, then tried several appr
 | MuPDF redaction, metadata scrub, full rewrite | Attachment and metadata clean; **name still in the form field** |
 | Any of the above | Text inside the image was never detected |
 
-So the PDF library handles page content well, but the rest of the checklist is
-Kommissar's own responsibility, and verification has to look beyond page text.
+So even a mature library's redaction does not cover the whole checklist, and
+verification has to look beyond page text.
+
+A second experiment tested removal in pure Rust, using `hayro-interpret` to
+locate glyphs and `lopdf` to rewrite the page. It removed the name from simple
+and embedded fonts, including the copy split across two fonts, and the text that
+followed did not move. It did not attempt nested content blocks, form fields or
+images; the MuPDF comparison correctly failed the output for the first two.
 
 ## v1.0 release checklist
 
@@ -161,17 +187,21 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 
 | Decision | Recommendation | Needed by |
 |---|---|---|
-| PDF library licence: MuPDF is AGPL-3.0 | Accept it. GPLv3 section 13 permits the combination; Kommissar's source stays GPL-3.0, while the combined engine must also meet AGPL terms | M1 |
-| Is OCR required in v1? | Defer, unless scanned documents are a large share of real use | M2 |
+| Pages the redactor cannot rewrite safely | Offer to flatten to a picture, with a warning that text will no longer be selectable | M1 |
 | Name-detection model | Benchmark small GLiNER models; check each licence at source before shipping | M2 |
 | Languages for name detection | English first | M2 |
 | Distribution beyond Flatpak | Flatpak first, distribution packages after v1.0 | M6 |
+
+Decided: MuPDF is used only as an external test tool, never shipped or linked.
+OCR follows v1.
 
 ## Main risks
 
 | Risk | Response |
 |---|---|
 | Missed personal data creates false confidence | Mandatory review, "not checked" reporting, published accuracy |
+| Our own PDF redactor misses an unusual construct | Refuse or flatten what is not understood; verify every export; compare with three other PDF readers in CI |
+| `hayro` is young and its text extraction is described as experimental | Pin versions, keep it behind our own interface, contribute fixes upstream |
 | A crafted file attacks the parser | Isolated worker per document, fuzzing, resource limits |
 | Name model is too large or slow for a desktop | Optional download; patterns and lists work without it |
 | Rewriting Office files breaks them | Change only affected parts; reopen tests in LibreOffice |

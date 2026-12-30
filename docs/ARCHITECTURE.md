@@ -18,8 +18,9 @@ linked together.
 
 Why processes instead of an in-process bridge (`cxx` or `cxx-qt`):
 
-- Rust alone does not make parsing safe here: MuPDF is a C library. A separate
-  process contains a memory-safety bug or crash in either language.
+- Rust prevents most memory-safety bugs, but not crashes, runaway memory use or
+  endless loops caused by a hostile file. A separate process contains those, and
+  also contains ONNX Runtime, which is C++.
 - The worker can drop privileges completely; a GUI process cannot.
 - The CLI and GUI use exactly the same engine.
 - No generated bindings, and each side builds and tests with its normal tools.
@@ -53,20 +54,48 @@ its exact source. Detectors only see spans, so they work for all formats.
 4. **Merge** overlapping findings and attach the reason for each
 
 Matching runs on text joined across spans, because one name is often split
-between several formatting runs. Do not rely on the PDF library's string search:
-in our experiment two MuPDF bindings returned different numbers of matches for
-the same file.
+between several formatting runs. Do not rely on a PDF library's string search:
+in our experiment, different MuPDF versions and bindings returned different
+numbers of matches for the same file.
+
+### PDF redaction
+
+1. `hayro-interpret` runs the page and reports every glyph with its character
+   code, Unicode text and position, including invisible text.
+2. Findings and drawn boxes select glyphs to remove.
+3. `lopdf` decodes the same content, and each text instruction is matched to the
+   reported glyphs in order. Any disagreement in count or character code stops
+   the redaction of that page.
+4. Selected glyphs are deleted and replaced by an equal amount of spacing, so
+   the remaining text does not move.
+5. Nested content used in several places is copied before it is changed, so that
+   only the intended use is affected.
+6. Images under a box are decoded, erased and re-encoded.
+7. The document is written as a new file with unused objects dropped.
+
+If step 3 or 6 cannot be done with confidence, the page is refused or flattened
+to a picture. It is never exported partly redacted.
 
 ### Verification
 
 A redaction is accepted only if, after a full rewrite:
 
 - detection run again finds none of the accepted findings;
-- a separate structural reader, sharing no code with the redaction library,
-  walks every string and decompressed stream without finding a removed value;
+- a structural pass using `hayro-syntax`, a different parser from the one that
+  wrote the file, walks every string and decompressed stream without finding a
+  removed value;
 - no earlier revision, attachment or metadata that should be gone remains.
 
-CI adds independent readers (Poppler and PDFium) as further cross-checks.
+The redactor and verifier share `hayro`'s font handling, so a mistake there could
+hide from both. CI therefore also reads the output with Poppler, PDFium and
+MuPDF, run as external programs.
+
+### MuPDF comparison
+
+[`tools/mupdf-compare`](../tools/mupdf-compare/README.md) redacts the same file
+with MuPDF and compares text and appearance with Kommissar's result. It calls the
+system's `mutool` program and is outside the main Cargo workspace, so MuPDF is
+never linked, bundled or a build requirement for the product.
 
 ## Planned layout
 
@@ -83,6 +112,7 @@ crates/
 app/                    C++ and QML application
 profiles/               GDPR and health profiles (TOML)
 tests/corpus/           generators for synthetic documents
+tools/mupdf-compare/    test-only comparison with MuPDF (exists now)
 packaging/              Flatpak manifest, desktop and AppStream files
 ```
 
@@ -94,8 +124,8 @@ Office and ODF test files are generated during the test run, not committed.
 
 | Need | Choice | Notes |
 |---|---|---|
-| PDF redaction and rendering | `mupdf` | AGPL-3.0. True redaction confirmed by experiment. Disable default features to drop JavaScript and unused formats |
-| PDF structural verification | `lopdf` | MIT, pure Rust, independent of MuPDF |
+| PDF reading and rendering | `hayro`, `hayro-interpret`, `hayro-syntax` | Apache-2.0 or MIT, pure Rust, `unsafe` code forbidden. Pre-1.0: pin exactly |
+| PDF rewriting | `lopdf` | MIT, pure Rust |
 | ZIP and XML | `zip`, `quick-xml` | One layer for ODF and OOXML. Edits parts directly so untouched content is preserved |
 | CSV and encodings | `csv`, `encoding_rs` | |
 | Pattern matching | `regex`, `aho-corasick` | Linear-time matching, so no regex denial of service |
@@ -125,7 +155,8 @@ because older long-term-support releases do not carry KDE Frameworks 6.
 | C++ and QML tests | Qt Test, Qt Quick Test, `ctest` |
 | Fuzzing | `cargo-fuzz` on every parser and on the protocol |
 | Lints | `clippy`, `rustfmt`, `clang-tidy`, `clang-format`, `qmllint` |
-| Memory checks | AddressSanitizer and UBSan builds of the C++ code and MuPDF |
+| Memory checks | AddressSanitizer and UBSan builds of the C++ code |
+| PDF compatibility | `tools/mupdf-compare`, plus Poppler and PDFium |
 | Supply chain | `cargo-deny`, `cargo-auditable`, REUSE licence headers |
 | CI | GitHub Actions |
 
