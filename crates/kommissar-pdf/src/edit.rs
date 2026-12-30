@@ -35,6 +35,7 @@ pub(crate) struct PageEdits {
     pub artwork_removed: u32,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn page(
     tree: &Tree,
     tags: &[Place],
@@ -43,6 +44,7 @@ pub(crate) fn page(
     view: &PageView,
     terms: &Terms,
     areas: &[Rect],
+    remove_unseen: bool,
 ) -> PageResult<PageEdits> {
     // Which characters did each instruction draw?
     let mut drawn: HashMap<(usize, usize), Range<usize>> = HashMap::new();
@@ -62,7 +64,10 @@ pub(crate) fn page(
 
     let mut matches = terms.find(&view.glyphs, |i| hidden[i]);
     let mut removed: Vec<bool> = (view.glyphs.iter().enumerate())
-        .map(|(i, g)| hidden[i] || matches.matched[i] || g.is_in(areas))
+        .map(|(i, g)| {
+            let unseen = remove_unseen && g.unseen.is_some();
+            hidden[i] || matches.matched[i] || unseen || g.is_in(areas)
+        })
         .collect();
     // Removing something brings what was around it together, and that can form
     // another match: "Ann" and "Smith" on either side of an address.

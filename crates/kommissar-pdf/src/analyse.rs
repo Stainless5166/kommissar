@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use hayro_interpret::font::{Glyph as DrawnGlyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::Dict;
+use hayro_interpret::hayro_syntax::object::{Dict, String as PdfString};
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
+    InterpreterCache, InterpreterSettings, Paint, SoftMask, interpret_page,
 };
-use kommissar_model::{Job, Refusal};
+use kommissar_model::{HiddenKind, Job, Refusal};
 
 use crate::Result;
 
@@ -36,6 +36,8 @@ pub(crate) struct Glyph {
     pub vertical: bool,
     /// Tag of the instruction that drew it.
     pub tag: Option<usize>,
+    /// Why it cannot be seen, if so.
+    pub unseen: Option<HiddenKind>,
 }
 
 impl Glyph {
@@ -86,9 +88,13 @@ pub(crate) struct PageView {
     pub glyphs: Vec<Glyph>,
     pub images: usize,
     pub has_shapes: bool,
+    /// Width and height as displayed.
+    pub size: (f64, f64),
     /// From PDF page coordinates to the page as displayed.
     pub to_display: Affine,
     pub rasters: HashMap<usize, Raster>,
+    /// Replacement text for parts of the page, for copying or reading aloud.
+    pub alternatives: Vec<Vec<u8>>,
 }
 
 impl PageView {
@@ -139,10 +145,15 @@ impl Reader {
         let mut recorder = Recorder {
             view: PageView {
                 to_display,
+                size: (width.into(), height.into()),
                 ..PageView::default()
             },
             sections: Vec::new(),
             wanted,
+            page: Rect::new(0.0, 0.0, width.into(), height.into()),
+            clips: Vec::new(),
+            see_through_groups: Vec::new(),
+            painted: Vec::new(),
         };
         interpret_page(page, &mut context, &mut recorder);
         recorder.view
@@ -155,10 +166,25 @@ pub(crate) fn areas_on(job: &Job, page: u32) -> Vec<Rect> {
     on_page.map(|a| Rect::new(a.x0, a.y0, a.x1, a.y1)).collect()
 }
 
+/// The colour, as red, green, blue and opacity, if there is only one.
+fn solid(paint: &Paint<'_>) -> Option<[u8; 4]> {
+    match paint {
+        Paint::Color(color) => Some(color.to_rgba().to_rgba8()),
+        Paint::Pattern(_) => None,
+    }
+}
+
 struct Recorder<'w> {
     view: PageView,
     sections: Vec<Option<usize>>,
     wanted: &'w HashSet<usize>,
+    page: Rect,
+    /// Bounds of each active clip, and whether it is a plain rectangle.
+    clips: Vec<(Rect, bool)>,
+    /// For each active group, whether it is blended with what is below.
+    see_through_groups: Vec<bool>,
+    /// Bounds of everything that could give white text a background.
+    painted: Vec<Rect>,
 }
 
 /// Name of the marked-content section around instruction number `tag`.
@@ -167,30 +193,88 @@ pub(crate) fn tag_name(tag: usize) -> String {
 }
 
 impl Recorder<'_> {
+    /// Notes that something covers `area` completely, if `opaque`, or in part.
+    fn paint(&mut self, area: Rect, opaque: bool) {
+        let clip = self
+            .clips
+            .iter()
+            .fold(self.page, |a, (b, _)| a.intersect(*b));
+        let area = area.intersect(clip);
+        self.painted.push(area);
+        // When in doubt, text counts as visible: what is taken for hidden may
+        // be removed without a trace.
+        let certain = opaque
+            && self.clips.iter().all(|(_, plain)| *plain)
+            && !self.see_through_groups.contains(&true);
+        if certain && area.area() > 0.0 {
+            for glyph in &mut self.view.glyphs {
+                if area.contains(glyph.bounds.center()) {
+                    glyph.unseen.get_or_insert(HiddenKind::CoveredText);
+                }
+            }
+        }
+    }
+
+    fn unseen(&self, bounds: Rect, paint: &Paint<'_>, mode: &DrawMode) -> Option<HiddenKind> {
+        let centre = bounds.center();
+        let color = solid(paint);
+        if matches!(mode, DrawMode::Invisible) || color.is_some_and(|c| c[3] == 0) {
+            Some(HiddenKind::InvisibleText)
+        } else if !self.page.contains(centre) || self.clips.iter().any(|(r, _)| !r.contains(centre))
+        {
+            Some(HiddenKind::OffPageText)
+        } else if color.is_some_and(|c| c[..3].iter().all(|v| *v >= 250))
+            && !self.painted.iter().any(|r| r.contains(centre))
+        {
+            Some(HiddenKind::WhiteText)
+        } else {
+            None
+        }
+    }
+
     fn tag(&self) -> Option<usize> {
         self.sections.last().copied().flatten()
     }
 }
 
 impl Device<'_> for Recorder<'_> {
-    fn draw_path(&mut self, path: &BezPath, _: DrawProps<'_>, _: &DrawMode) {
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'_>, mode: &DrawMode) {
         // More than a rectangle or a line, so it could be the shape of a letter.
-        self.view.has_shapes |= path.elements().len() > 6;
+        let shape = path.elements().len() > 6;
+        self.view.has_shapes |= shape;
+        let filled = matches!(mode, DrawMode::Fill(_) | DrawMode::FillAndStroke(..));
+        let solid = solid(&props.paint).is_some_and(|c| c[3] == 255);
+        let plain = props.soft_mask.is_none() && props.blend_mode == BlendMode::Normal;
+        let bounds = props.transform.transform_rect_bbox(path.bounding_box());
+        self.paint(bounds, filled && !shape && solid && plain);
     }
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        let plain = clip.path.elements().len() <= 6;
+        self.clips.push((clip.path.bounding_box(), plain));
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+
     fn push_transparency_group(
         &mut self,
-        _: f32,
-        _: Option<SoftMask<'_>>,
-        _: BlendMode,
+        opacity: f32,
+        mask: Option<SoftMask<'_>>,
+        blend_mode: BlendMode,
         _: bool,
         _: bool,
     ) {
+        let blended = opacity < 1.0 || mask.is_some() || blend_mode != BlendMode::Normal;
+        self.see_through_groups.push(blended);
     }
-    fn pop_clip(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
 
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+    fn pop_transparency_group(&mut self) {
+        self.see_through_groups.pop();
+    }
+
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
         let tag = self.tag();
         for glyph in run.glyphs() {
             let transform = props.transform * glyph.transform();
@@ -204,6 +288,8 @@ impl Device<'_> for Recorder<'_> {
             } else {
                 Rect::new(0.0, 0.0, advance.unwrap_or(500.0), 500.0)
             };
+            let bounds = transform.transform_rect_bbox(ink);
+            let unseen = self.unseen(bounds, &props.paint, mode);
             self.view.glyphs.push(Glyph {
                 code: glyph.char_code(),
                 text: glyph.as_unicode().map(|text| match text {
@@ -212,14 +298,29 @@ impl Device<'_> for Recorder<'_> {
                 }),
                 advance,
                 transform,
-                bounds: transform.transform_rect_bbox(ink),
+                bounds,
                 vertical: run.writing_mode() != WritingMode::Horizontal,
                 tag,
+                unseen,
             });
         }
     }
 
-    fn draw_image(&mut self, image: Image<'_, '_>, _: ImageDrawProps<'_>) {
+    fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
+        let (size, whole) = match &image {
+            Image::Stencil(i) => ((i.width(), i.height()), false),
+            Image::Raster(i) => {
+                let dict = i.stream().dict();
+                let whole = !["SMask", "Mask", "SMaskInData"]
+                    .iter()
+                    .any(|k| dict.contains_key(*k));
+                ((i.width(), i.height()), whole)
+            }
+        };
+        let extent = Rect::new(0.0, 0.0, size.0.into(), size.1.into());
+        let bounds = props.transform.transform_rect_bbox(extent);
+        let plain = props.soft_mask.is_none() && props.blend_mode == BlendMode::Normal;
+        self.paint(bounds, whole && plain);
         self.view.images += 1;
         let Some(tag) = self.tag().filter(|t| self.wanted.contains(t)) else {
             return;
@@ -260,7 +361,12 @@ impl Device<'_> for Recorder<'_> {
         }
     }
 
-    fn begin_marked_content(&mut self, tag: &[u8], _: Option<&Dict<'_>>) {
+    fn begin_marked_content(&mut self, tag: &[u8], properties: Option<&Dict<'_>>) {
+        for key in ["ActualText", "Alt", "E"] {
+            let text = properties.and_then(|p| p.get::<PdfString<'_>>(key));
+            let text = text.map(|t| t.as_bytes().to_vec());
+            self.view.alternatives.extend(text);
+        }
         let number = std::str::from_utf8(tag)
             .ok()
             .and_then(|t| t.strip_prefix('K'))

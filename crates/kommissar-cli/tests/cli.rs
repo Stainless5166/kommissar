@@ -129,11 +129,7 @@ fn redacts_and_verifies_a_document() {
         "{text}"
     );
 
-    let redact = [
-        &["redact", "in.pdf", "-o", "out.pdf", "--allow-uncleared"][..],
-        &terms,
-    ]
-    .concat();
+    let redact = [&["redact", "in.pdf", "-o", "out.pdf"][..], &terms].concat();
     let (code, text) = run(folder, &redact);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("Term 1: 1 removed"), "{text}");
@@ -185,10 +181,7 @@ fn pages_can_be_flattened_inside_the_sandbox() {
     let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "zebedee"];
     let (code, text) = run(folder, &redact);
     assert!(code == Some(1) && text.contains("--flatten"), "{text}");
-    let (code, text) = run(
-        folder,
-        &[&redact[..], &["--flatten", "--allow-uncleared"]].concat(),
-    );
+    let (code, text) = run(folder, &[&redact[..], &["--flatten"]].concat());
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.contains("pictures: 1") && text.contains("Term 1: 1"),
@@ -221,21 +214,21 @@ fn the_blind_review_reports_what_was_missed() {
     let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "Zebedee"];
     let (code, text) = run(folder, &redact);
     assert!(
-        code == Some(1) && text.contains("1. email, 1 on pages 1"),
+        code == Some(0) && text.contains("PLEASE CHECK") && text.contains("1. email, 1 on pages 1"),
         "{text}"
     );
 }
 
 /// Nothing is left to read, so both reviews are complete.
 #[test]
-fn a_result_without_any_content_is_cleared() {
+fn a_result_without_any_content_needs_no_check() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
     let content = "BT /F 12 Tf 10 50 Td (Zebedee) Tj ET";
     std::fs::write(folder.join("in.pdf"), page(content)).unwrap();
     let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "Zebedee"];
     let (code, text) = run(folder, &redact);
-    assert!(code == Some(0) && !text.contains("NOT CLEARED"), "{text}");
+    assert!(code == Some(0) && !text.contains("PLEASE CHECK"), "{text}");
 }
 
 /// The whole way: text, detection, acceptance, redaction and verification.
@@ -264,18 +257,13 @@ fn what_a_scan_finds_can_be_redacted() {
     );
 
     let redact = ["redact", "in.pdf", "-o", "out.pdf", "--find", "all"];
-    // Without a scan for names nothing is cleared, and so nothing is written.
     let (code, text) = run(folder, &redact);
-    assert!(code == Some(1) && text.contains("NOT CLEARED"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    // Names are not looked for yet, and the user has to know.
     assert!(
         text.contains("NOT RUN: names and context on pages 1"),
         "{text}"
     );
-    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
-
-    let allowed = [&redact[..], &["--allow-uncleared"]].concat();
-    let (code, text) = run(folder, &allowed);
-    assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("2 different texts, 3 in total"), "{text}");
     let terms = ["--term", "z.quill@example.org", "--term", "01632960123"];
     let (code, text) = run(folder, &[&["verify", "out.pdf"][..], &terms].concat());
@@ -291,4 +279,27 @@ fn what_a_scan_finds_can_be_redacted() {
         "{text}"
     );
     assert!(!folder.join("again.pdf").exists());
+}
+
+/// The usual failed redaction: a box over text that is still there.
+#[test]
+fn covered_text_is_shown_and_removed() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let content =
+        "BT /F 12 Tf 10 50 Td (Zebedee) Tj ET 5 45 90 20 re f BT /F 12 Tf 200 50 Td (rest) Tj ET";
+    std::fs::write(folder.join("in.pdf"), page(content)).unwrap();
+    let (_, text) = run(folder, &["scan", "in.pdf", "--show"]);
+    assert!(
+        text.contains("covered text on pages 1: Zebedee\n"),
+        "{text}"
+    );
+    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--hidden-text"];
+    let (code, text) = run(folder, &redact);
+    assert!(
+        code == Some(0) && text.contains("Characters removed: 7"),
+        "{text}"
+    );
+    let (_, text) = run(folder, &["scan", "out.pdf"]);
+    assert!(!text.contains("covered"), "{text}");
 }

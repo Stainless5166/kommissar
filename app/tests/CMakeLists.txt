@@ -14,4 +14,5 @@ endfunction()
 
 kommissar_test(framingtest)
 kommissar_test(workerclienttest)
+kommissar_test(documenttest)
 kommissar_test(windowtest kommissarguiplugin Qt6::QuickControls2)

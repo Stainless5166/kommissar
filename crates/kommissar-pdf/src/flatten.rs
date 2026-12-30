@@ -1,17 +1,21 @@
 //! Replaces a page with a picture of itself.
 
+use hayro::vello_cpu::Pixmap;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
+use hayro::{PixmapSettings, RenderCache, RenderSettings, render as render_page};
 use hayro_interpret::InterpreterSettings;
+use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::kurbo::{Point, Rect};
-use kommissar_model::Obstacle;
+use kommissar_model::{Obstacle, Refusal, Rendered};
 
-use crate::PageResult;
 use crate::analyse::{PageView, Raster, Reader};
 use crate::edit::term_boxes;
 use crate::matching::Terms;
+use crate::{PageResult, Result};
 
 const DPI: f32 = 200.0;
+/// Largest side of a page on the screen, in pixels.
+const MAX_VIEW: f32 = 6_000.0;
 /// Largest side of a picture, in pixels.
 const MAX_SIDE: f32 = 14_000.0;
 
@@ -33,23 +37,8 @@ pub(crate) fn page(
 ) -> PageResult<Picture> {
     let page = &reader.pdf.pages()[index];
     let (width, height) = page.render_dimensions();
-    let longest = width.max(height);
-    if !longest.is_finite() || width < 1.0 || height < 1.0 {
-        return Err(Obstacle::Content);
-    }
-    let scale = (DPI / 72.0).min(MAX_SIDE / longest);
-    let settings = PixmapSettings {
-        x_scale: scale,
-        y_scale: scale,
-        bg_color: WHITE,
-    };
-    let pixmap = render(
-        page,
-        &RenderCache::new(),
-        &InterpreterSettings::default(),
-        &RenderSettings::default(),
-        &settings,
-    );
+    let scale = (DPI / 72.0).min(MAX_SIDE / width.max(height));
+    let pixmap = draw(page, scale)?;
     let (columns, rows) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     let mut pixels: Vec<u8> = pixmap.data().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
 
@@ -81,7 +70,7 @@ pub(crate) fn page(
     })
 }
 
-fn bounds(corners: &[Point; 4]) -> Rect {
+pub(crate) fn bounds(corners: &[Point; 4]) -> Rect {
     let first = Rect::from_points(corners[0], corners[0]);
     corners.iter().fold(first, |r, p| r.union_pt(*p))
 }
@@ -89,4 +78,39 @@ fn bounds(corners: &[Point; 4]) -> Rect {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn clamp(value: f64, limit: u32) -> usize {
     value.clamp(0.0, limit.into()) as usize
+}
+
+/// Draws a page for display.
+pub(crate) fn render(reader: &Reader, page: u32, width: u32) -> Result<(Rendered, Vec<u8>)> {
+    let index = (page as usize).wrapping_sub(1);
+    let page = reader.pdf.pages().get(index).ok_or(Refusal::BadJob)?;
+    let (page_width, page_height) = page.render_dimensions();
+    #[allow(clippy::cast_precision_loss)]
+    let scale = (width.max(1) as f32 / page_width).min(MAX_VIEW / page_width.max(page_height));
+    let pixmap = draw(page, scale).map_err(|_| Refusal::Damaged)?;
+    let size = Rendered {
+        width: pixmap.width().into(),
+        height: pixmap.height().into(),
+    };
+    let pixels = pixmap.data().iter().flat_map(|p| [p.r, p.g, p.b, 255]);
+    Ok((size, pixels.collect()))
+}
+
+fn draw(page: &Page<'_>, scale: f32) -> PageResult<Pixmap> {
+    let (width, height) = page.render_dimensions();
+    if !scale.is_finite() || !(1.0..1e6).contains(&width) || !(1.0..1e6).contains(&height) {
+        return Err(Obstacle::Content);
+    }
+    let settings = PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: WHITE,
+    };
+    Ok(render_page(
+        page,
+        &RenderCache::new(),
+        &InterpreterSettings::default(),
+        &RenderSettings::default(),
+        &settings,
+    ))
 }

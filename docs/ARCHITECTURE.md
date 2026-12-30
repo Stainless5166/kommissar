@@ -75,49 +75,60 @@ not just the oldest.
 
 ### Dataflow
 
+The purpose is to let the user see everything in a document, visible or not,
+and to make sure that it is clean. The scanners and reviews point things out;
+they do not certify anything, and the user decides.
+
 ```
- 1 quick scan      known formats, metadata, form fields, notes, page triage
+ 1 quick scan      known formats, hidden parts, page triage
         │
         ├── nothing to read ─► page skipped
-        ├── text ────────────► 2a language scan ◄── seeds: findings and hints
+        ├── text ────────────► 2a language scan ◄── seeds: findings, hidden parts
         └── images ──────────► 2b text recognition ──► 2a as each page is done
                                         │
  3 decision        everything in the application: accept, reject,
-        │          add terms and areas by hand
+        │          mark texts and areas by hand
         ▼
- 4 redaction       new file, not yet under its final name
+ 4 redaction       new file, in memory only
         │
         ├── 5a informed review: knows what had to go
         └── 5b blind review:    sees only the new file
         │
- 6 export          only if both reviews are complete and find nothing;
-                   otherwise back to 3
+ 6 look again      the clean copy, shown in the same way as the original;
+                   save it, or go back to 3
 ```
 
 | Stage | State |
 |---|---|
 | 1 quick scan | Works; its patterns are a placeholder |
 | 2a language scan, 2b text recognition | Not there. Reported as "not run", with the pages that need them |
-| 3 decision | Command line only: `--find`, `--term`, `--area` |
+| 3 decision | Works in the application; on the command line only as options |
 | 4 redaction | Works |
 | 5a informed review | Works, as a search for leftovers of the job. To become a language review as well |
 | 5b blind review | Runs stages 1 and 2 on the new file, so only stage 1 so far |
-| 6 export | Works. `--allow-uncleared` overrides 5b, never 5a |
+| 6 look again | Works |
 
 Rules:
 
+- Only 5a can stop a file from being saved: something the user wanted gone is
+  still there. Everything else is advice.
+- What did not run or could not be read is always said, never left out.
+- Hidden parts are of two kinds. Those outside the pages, such as metadata,
+  notes and earlier versions, are never copied. Text on the pages that cannot be
+  seen (invisible, covered, white, off the page) goes unless the user keeps it.
+- When in doubt, text counts as visible, because the user is asked about
+  visible text and hidden text may go without a question.
+- The application holds the original and the copy in memory files. Nothing is
+  written to a disk before the user saves.
 - A page is skipped only if there is certainly nothing to read: no letters or
   digits, no images, no unreadable characters, and no drawings that could be
   letters. Finding no known format does *not* clear a page, because a name
   matches no format. Pages with text always go to the language scan.
 - A page can need both slow stages. On a page with text, drawings are not sent
   to text recognition, so words drawn as shapes there are missed.
-- A stage that did not run counts against the file. A missing or crashed
-  reviewer can therefore never clear one.
 - The two reviews run at the same time in separate workers, and neither sees the
-  original. The blind one gets no findings, hints or terms.
-- What the user rejects on purpose will be found again by the blind review. The
-  application has to compare the two and must not tell the reviewer.
+  original. The blind one gets no findings, hidden parts or terms, so it also
+  points out what the user kept on purpose.
 - Format crates and detectors do not know each other. They share only the types
   in `kommissar-model`, and the engine joins them (`scan.rs`). A new format
   supplies `Contents`; a new detector takes text and returns ranges.
@@ -133,6 +144,56 @@ Rules:
 - Findings are the only messages that contain document text. They exist to be
   shown to the user and must not be logged; `kommissar scan` prints them only
   with `--show`. An answer that is too large is an error, never cut short.
+
+### Decisions (planned)
+
+So far a finding is removed everywhere or kept everywhere. The review needs more
+than that, in both directions: a request for access to records, for example,
+keeps everything about one person and removes everybody else. A decision will
+have three parts:
+
+| Part | Values |
+|---|---|
+| Scope | One place; a text wherever it occurs; an entity; a class, such as dates or invoice numbers |
+| Action | Remove; keep; keep in part, such as the initial of a last name or the year of a date |
+| Origin | The user, a profile, or a default |
+
+- An entity is a person or organisation with all its data: spellings of the
+  name, address, numbers, dates. The language scan proposes entities, and the
+  user can merge, split and correct them.
+- The narrowest scope wins: place, then text, then entity, then class. Between
+  equals, removal wins.
+- Every part of the interface shows the outcome for each place, and why.
+- The engine gets the outcome, not the rules: which characters of which place
+  go. It locates each place again itself, as it does now with texts.
+- 5a has to know the exceptions. It searches for a text only in the places from
+  which it had to go, and says how often it was kept elsewhere.
+
+### Optional services (planned)
+
+Kommissar is complete without a network, and that stays the default. An
+organisation can still connect its own services to a stage:
+
+| Service | Stage | Is sent | Returns |
+|---|---|---|---|
+| Text recognition | 2b | A picture of one page | Text with places |
+| Language or LLM provider | 2a, 5a, 5b | Text of the pages; for 2a and 5a also seeds | Findings and entities |
+| Context | Before 2a | What the user looks up, such as a case number | Known entities, as seeds |
+| Audit | After 4 and 6 | Counts, kinds, versions and who decided. Never content | Nothing |
+
+- A stage does not know who does its work. Built-in and connected providers
+  answer the same messages, so the pipeline above does not change.
+- The worker that reads files never gets a network. A connector is a program of
+  its own, `kommissar-connect`, which gets the messages for one stage and no
+  file. Without it installed there is no code that could send anything.
+- Nothing is connected by default. The user or administrator names each service,
+  the application shows what goes where before the first time, and it marks
+  documents of which something was sent.
+- Answers are not trusted. A provider can only point at text that the engine then
+  finds itself; it can neither change a file nor clear one. What it returns is
+  never treated as an instruction.
+- A service that fails counts as "not run". It never stops the work.
+- Context is personal data too. It is kept in memory and ends with the document.
 
 ### Detection
 

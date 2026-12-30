@@ -12,10 +12,11 @@ Usage: kommissar COMMAND
 
 Commands:
   scan IN.pdf [--find KINDS] [--show]
-             List what looks like personal data. Only a few patterns so far, and
-             no names. The texts themselves are shown only with --show
-  redact IN.pdf -o OUT.pdf WHAT [--flatten] [--force] [--allow-uncleared]
-             Write a copy without WHAT, have it reviewed, and report what was done
+             List hidden parts, and what looks like personal data. Only a few
+             patterns so far, and no names. The texts themselves are shown only with --show
+  redact IN.pdf -o OUT.pdf WHAT [--flatten] [--force]
+             Write a copy without WHAT and without hidden parts, and report what
+             was done and what may still need a look
   verify FILE.pdf WHAT
              Search a PDF for leftovers of WHAT, and for hidden parts
   status     Start the sandboxed engine and show what it supports
@@ -29,15 +30,12 @@ WHAT is any number of:
                             Other users of this computer can see it while the
                             command runs; --terms-file avoids that
   --terms-file FILE         The same, one per line; - for standard input
+  --hidden-text             Text that is invisible, covered, white, or off the page
   --area PAGE:X0,Y0,X1,Y1   A rectangle on a page, in points from the top left
 
 Options:
   --flatten  Turn pages that cannot be rewritten safely into pictures, instead
              of stopping. Their text can then no longer be selected
-  --allow-uncleared
-             Write the result although the reviews did not clear it. Needed for
-             nearly every file so far, because the scan for names and the text
-             recognition do not exist yet
   --force    Replace OUT.pdf if it exists. The input is never replaced
 
 Exit codes: 0 success, 1 refused, failed or something found, 2 wrong usage

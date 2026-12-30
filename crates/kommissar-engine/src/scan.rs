@@ -2,7 +2,7 @@
 //!
 //! A scan has stages. Only the quick one exists so far. The language scan and
 //! text recognition will take [`Contents::pages`] as their work lists and
-//! [`Contents::hints`] and the quick findings as their seeds. Until then they
+//! [`Contents::hidden`] and the quick findings as their seeds. Until then they
 //! are reported as not run.
 
 use kommissar_detect::Scanner;
@@ -20,7 +20,7 @@ pub(crate) fn scan(contents: Contents, kinds: &[Kind]) -> Scan {
     Scan {
         findings,
         pages: contents.pages,
-        hints: contents.hints,
+        hidden: contents.hidden,
         not_run,
         not_checked: contents.not_checked,
     }

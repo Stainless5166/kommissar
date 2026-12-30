@@ -3,8 +3,16 @@ add_compile_options(-Wno-missing-include-dirs)
 
 # Everything except main(), so that the tests can use it too.
 add_library(kommissargui STATIC
+    src/document.cpp
+    src/document.h
     src/framing.cpp
     src/framing.h
+    src/memoryfile.cpp
+    src/memoryfile.h
+    src/pageitem.cpp
+    src/pageitem.h
+    src/texts.cpp
+    src/texts.h
     src/workerclient.cpp
     src/workerclient.h
 )
@@ -13,7 +21,7 @@ target_link_libraries(kommissargui PUBLIC Qt6::Core Qt6::Qml Qt6::Quick KF6::I18
 target_compile_definitions(kommissargui PRIVATE TRANSLATION_DOMAIN="kommissar")
 
 ecm_add_qml_module(kommissargui URI io.github.stainless5166.kommissar GENERATE_PLUGIN_SOURCE
-    QML_FILES qml/Main.qml
+    QML_FILES qml/DocumentView.qml qml/Main.qml
 )
 ecm_finalize_qml_module(kommissargui)
 

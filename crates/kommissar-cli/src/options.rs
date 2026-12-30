@@ -15,8 +15,6 @@ pub(crate) struct Options {
     pub find: Vec<Kind>,
     /// Show what was found, not only where.
     pub show: bool,
-    /// Write a result that the reviews did not clear.
-    pub allow_uncleared: bool,
 }
 
 /// Every kind, with its name on the command line.
@@ -46,7 +44,7 @@ pub(crate) fn parse(
             Some("-o" | "--output") => options.output = Some(value()?.into()),
             Some("--force") => options.force = true,
             Some("--flatten") => options.job.flatten = true,
-            Some("--allow-uncleared") => options.allow_uncleared = true,
+            Some("--hidden-text") => options.job.hidden_text = true,
             Some("--show") => options.show = true,
             Some("--find") => {
                 let names = value()?.to_str().and_then(kinds);

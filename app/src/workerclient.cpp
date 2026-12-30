@@ -7,7 +7,39 @@
 
 #include <KLocalizedString>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 using namespace Qt::StringLiterals;
+
+namespace {
+
+/** The engine expects its files from here on. */
+constexpr int FirstFile = 3;
+
+/**
+ * Makes sure that this process uses the descriptors the engine expects.
+ *
+ * Otherwise QProcess could open its own pipe there, and the file for the engine
+ * would then replace it in the child.
+ */
+void occupyDescriptors(int count)
+{
+    int descriptor = 0;
+    do {
+        descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    } while (descriptor >= 0 && descriptor < FirstFile + count - 1);
+    if (descriptor >= FirstFile + count) {
+        close(descriptor);
+    }
+}
+
+QString enginePath()
+{
+    return QCoreApplication::applicationDirPath() + "/kommissar"_L1;
+}
+
+}
 
 WorkerClient::WorkerClient(QObject *parent)
     : QObject(parent)
@@ -21,9 +53,7 @@ WorkerClient::WorkerClient(QObject *parent)
 
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &WorkerClient::readMessages);
     connect(&m_process, &QProcess::started, this, [this] {
-        const QJsonObject hello{
-            {u"id"_s, 1}, {u"method"_s, u"hello"_s}, {u"params"_s, QJsonObject{{u"protocol"_s, ProtocolVersion}}}};
-        m_process.write(frame(QJsonDocument(hello).toJson(QJsonDocument::Compact)));
+        send({{u"id"_s, 1}, {u"method"_s, u"hello"_s}, {u"params"_s, QJsonObject{{u"protocol"_s, ProtocolVersion}}}});
     });
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
@@ -40,17 +70,30 @@ WorkerClient::WorkerClient(QObject *parent)
 
 WorkerClient::~WorkerClient()
 {
-    stop();
+    kill();
 }
 
 void WorkerClient::start()
 {
-    start(QCoreApplication::applicationDirPath() + "/kommissar"_L1);
+    run(enginePath(), {});
 }
 
 void WorkerClient::start(const QString &program)
 {
-    stop();
+    run(program, {});
+}
+
+void WorkerClient::start(const QList<MemoryFile::Pointer> &files)
+{
+    run(enginePath(), files);
+}
+
+void WorkerClient::run(const QString &program, const QList<MemoryFile::Pointer> &files)
+{
+    kill();
+    m_replies.clear();
+    m_waiting.clear();
+    m_lastId = 1;
     m_reader = {};
     m_version.clear();
     m_sandbox.clear();
@@ -58,7 +101,64 @@ void WorkerClient::start(const QString &program)
     m_state = State::Starting;
     Q_EMIT stateChanged();
     m_timeout.start();
-    m_process.start(program, {u"worker"_s});
+
+    if (files.contains(nullptr)) {
+        fail(i18nc("@info", "There is not enough memory for the document."));
+        return;
+    }
+    QStringList arguments{u"worker"_s};
+    QList<int> descriptors;
+    if (!files.isEmpty()) {
+        arguments << u"--files"_s << QString::number(files.size());
+        occupyDescriptors(static_cast<int>(files.size()));
+        // Copies above the expected range, so that none is overwritten before
+        // it was moved.
+        for (const auto &file : files) {
+            descriptors << fcntl(file->handle(), F_DUPFD_CLOEXEC, 16); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        }
+    }
+    m_process.setChildProcessModifier([descriptors] {
+        // Runs between fork and exec, where little is allowed.
+        int target = FirstFile;
+        for (const int descriptor : descriptors) {
+            dup2(descriptor, target);
+            ++target;
+        }
+    });
+    m_process.start(program, arguments);
+    for (const int descriptor : std::as_const(descriptors)) {
+        close(descriptor);
+    }
+}
+
+void WorkerClient::request(const QString &method, const QJsonObject &parameters, Reply reply)
+{
+    if (m_state == State::Failed || m_state == State::Stopped) {
+        // Later, so that a reply never comes before this function returns.
+        QMetaObject::invokeMethod(
+            this,
+            [reply = std::move(reply)] {
+                reply({.result = QJsonValue::Undefined, .error = QJsonValue::Undefined});
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+    ++m_lastId;
+    m_replies.emplace(m_lastId, std::move(reply));
+    QJsonObject message{{u"id"_s, m_lastId}, {u"method"_s, method}};
+    if (!parameters.isEmpty()) {
+        message.insert(u"params"_s, parameters);
+    }
+    if (m_state == State::Ready) {
+        send(message);
+    } else {
+        m_waiting.append(message);
+    }
+}
+
+void WorkerClient::send(const QJsonObject &message)
+{
+    m_process.write(frame(QJsonDocument(message).toJson(QJsonDocument::Compact)));
 }
 
 WorkerClient::State WorkerClient::state() const
@@ -99,10 +199,19 @@ void WorkerClient::readMessages()
 
 void WorkerClient::handle(const QByteArray &message)
 {
+    const QJsonObject answer = QJsonDocument::fromJson(message).object();
+    if (m_state == State::Ready) {
+        const Reply reply = m_replies.take(answer["id"_L1].toInt());
+        if (!reply || answer.contains("result"_L1) == answer.contains("error"_L1)) {
+            fail(i18nc("@info", "The engine sent an answer that could not be understood."));
+            return;
+        }
+        reply({.result = answer["result"_L1], .error = answer["error"_L1]});
+        return;
+    }
     if (m_state != State::Starting) {
         return;
     }
-    const QJsonObject answer = QJsonDocument::fromJson(message).object();
     const QJsonObject result = answer["result"_L1].toObject();
     if (answer["error"_L1].toString() == "unsupported_protocol"_L1) {
         fail(i18nc("@info", "The engine and the application are from different versions."));
@@ -119,6 +228,10 @@ void WorkerClient::handle(const QByteArray &message)
         m_sandbox.append(layer.toString());
     }
     m_state = State::Ready;
+    const auto waiting = std::exchange(m_waiting, {});
+    for (const QJsonObject &request : waiting) {
+        send(request);
+    }
     Q_EMIT stateChanged();
 }
 
@@ -130,11 +243,27 @@ void WorkerClient::fail(const QString &text)
     // Set first, so that stopping the process does not report a second failure.
     m_state = State::Failed;
     m_errorText = text;
-    stop();
+    kill();
+    const auto replies = std::exchange(m_replies, {});
+    m_waiting.clear();
     Q_EMIT stateChanged();
+    for (const Reply &reply : replies) {
+        reply({.result = QJsonValue::Undefined, .error = QJsonValue::Undefined});
+    }
 }
 
 void WorkerClient::stop()
+{
+    kill();
+    m_replies.clear();
+    m_waiting.clear();
+    if (m_state != State::Stopped) {
+        m_state = State::Stopped;
+        Q_EMIT stateChanged();
+    }
+}
+
+void WorkerClient::kill()
 {
     m_timeout.stop();
     if (m_process.state() != QProcess::NotRunning) {

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use hayro_interpret::kurbo::{Affine, Point, Rect};
-use kommissar_model::{Dropped, Hint, Obstacle, Origin, Refusal};
+use kommissar_model::{Dropped, Obstacle, Refusal};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
 
@@ -88,7 +88,7 @@ struct Auxiliary {
 
 pub(crate) struct Source {
     pub doc: Document,
-    pages: Vec<ObjectId>,
+    pub pages: Vec<ObjectId>,
     /// Layers that are switched off, or `None` if the file has no layers.
     hidden_layers: Option<HashSet<ObjectId>>,
     budget: Cell<usize>,
@@ -159,20 +159,20 @@ impl Source {
         }
     }
 
-    fn follow<'a>(&'a self, object: &'a Object) -> &'a Object {
+    pub(crate) fn follow<'a>(&'a self, object: &'a Object) -> &'a Object {
         self.doc
             .dereference(object)
             .map_or(&Object::Null, |(_, o)| o)
     }
 
-    fn entry<'a>(&'a self, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+    pub(crate) fn entry<'a>(&'a self, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
         dict.get(key)
             .ok()
             .map(|o| self.follow(o))
             .filter(|o| !o.is_null())
     }
 
-    fn dict<'a>(&'a self, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
+    pub(crate) fn dict<'a>(&'a self, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
         match self.entry(dict, key)? {
             Object::Dictionary(d) => Some(d),
             Object::Stream(s) => Some(&s.dict),
@@ -239,48 +239,6 @@ impl Source {
         note(has(b"StructTreeRoot"), Dropped::Structure);
         note(self.has_layers(), Dropped::Layers);
         found
-    }
-
-    /// Collects text from outside the pages that says who or what the document
-    /// is about.
-    pub fn hints(&self) -> Vec<Hint> {
-        let mut hints = Vec::new();
-        let mut add = |origin, label: Option<&Object>, text: Option<&Object>| {
-            let read = |object: &Object| lopdf::decode_text_string(object).ok();
-            let text = text.and_then(read).unwrap_or_default();
-            if !text.trim().is_empty() {
-                hints.push(Hint {
-                    origin,
-                    label: label.and_then(read).unwrap_or_default(),
-                    text,
-                });
-            }
-        };
-        for (key, value) in self.dict(&self.doc.trailer, b"Info").into_iter().flatten() {
-            let label = Object::string_literal(key.clone());
-            add(Origin::Metadata, Some(&label), Some(self.follow(value)));
-        }
-        for page in &self.pages {
-            let page = self.doc.get_dictionary(*page).ok();
-            let list = page.and_then(|p| self.entry(p, b"Annots")?.as_array().ok());
-            for annotation in list.into_iter().flatten() {
-                let Object::Dictionary(annotation) = self.follow(annotation) else {
-                    continue;
-                };
-                let entry = |key: &[u8]| self.entry(annotation, key);
-                if is_name(annotation, b"Subtype", b"Widget") {
-                    // Several widgets can belong to one field.
-                    let parent = self.dict(annotation, b"Parent");
-                    let either = |key| entry(key).or_else(|| self.entry(parent?, key));
-                    add(Origin::FormField, either(b"T"), either(b"V"));
-                } else {
-                    let label = |text: &str| Object::string_literal(text);
-                    add(Origin::Annotation, Some(&label("Author")), entry(b"T"));
-                    add(Origin::Annotation, Some(&label("Text")), entry(b"Contents"));
-                }
-            }
-        }
-        hints
     }
 
     pub fn page(&self, index: usize) -> PageResult<Tree> {
@@ -683,6 +641,34 @@ impl Source {
         }
     }
 
+    /// The place of an annotation on the page as displayed.
+    pub fn display_area(&self, page: ObjectId, annotation: &Dictionary) -> Option<Rect> {
+        let rect = self.rect(annotation, b"Rect")?;
+        let get = |key: &[u8]| self.inherited(page, key);
+        let bounds = |key: &[u8]| match get(key)? {
+            Object::Array(v) => {
+                let v: Option<Vec<f64>> = v.iter().map(|v| float(self.follow(v)).ok()).collect();
+                match v?[..] {
+                    [a, b, c, d] => Some(Rect::from_points((a, b), (c, d))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let media = bounds(b"MediaBox")?;
+        let shown = bounds(b"CropBox").map_or(media, |c| c.intersect(media));
+        let (w, h) = (shown.width(), shown.height());
+        let (x0, x1) = (rect.x0 - shown.x0, rect.x1 - shown.x0);
+        let (y0, y1) = (rect.y0 - shown.y0, rect.y1 - shown.y0);
+        let turns = get(b"Rotate").and_then(|r| r.as_i64().ok()).unwrap_or(0);
+        Some(match turns.rem_euclid(360) {
+            90 => Rect::new(y0, x0, y1, x1),
+            180 => Rect::new(w - x1, y0, w - x0, y1),
+            270 => Rect::new(h - y1, w - x1, h - y0, w - x0),
+            _ => Rect::new(x0, h - y1, x1, h - y0),
+        })
+    }
+
     /// Maps an appearance onto its annotation, as the PDF standard describes.
     fn placement(&self, appearance: &Stream, rect: Rect) -> PageResult<Affine> {
         let bbox = self
@@ -847,7 +833,7 @@ fn operations(content: &[u8]) -> PageResult<Vec<Operation>> {
     }
 }
 
-fn plain(stream: &Stream) -> PageResult<Vec<u8>> {
+pub(crate) fn plain(stream: &Stream) -> PageResult<Vec<u8>> {
     stream
         .get_plain_content_with_limit(MAX_STREAM)
         .map_err(|_| Obstacle::Content)
@@ -902,7 +888,7 @@ fn matrix(values: &[Object]) -> PageResult<Affine> {
     Ok(Affine::new(six))
 }
 
-fn is_name(dict: &Dictionary, key: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn is_name(dict: &Dictionary, key: &[u8], expected: &[u8]) -> bool {
     dict.get(key)
         .and_then(Object::as_name)
         .is_ok_and(|name| name == expected)

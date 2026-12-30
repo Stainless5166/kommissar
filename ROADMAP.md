@@ -84,8 +84,9 @@ rather than relying on a library's.
 - Verification step and full rewrite of the output
 - `kommissar redact` and `kommissar verify` commands
 
-**Progress:** the engine and both commands are built, including flattening.
-Still to do: the page viewer with selection and boxes, PDFium in CI, and fuzzing.
+**Progress:** the engine, both commands and the page viewer are built: it shows
+hidden parts, removes typed texts and drawn boxes, and shows the clean copy.
+Still to do: selecting text with the mouse, PDFium in CI, and fuzzing.
 
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
 independent PDF readers (Poppler, PDFium and MuPDF), and the
@@ -93,14 +94,21 @@ independent PDF readers (Poppler, PDFium and MuPDF), and the
 
 ### M2: Finding people and personal data
 The scan has stages: a quick one that also sorts the pages, then a language scan
-seeded by it, with text recognition in parallel. After redaction, two reviews
-run in parallel, one with and one without the earlier context, and a file is
-exported only if both are clean. See
-[Dataflow](docs/ARCHITECTURE.md#dataflow).
+seeded by it, with text recognition in parallel. Two reviews of the clean copy
+run in parallel, one with and one without the earlier context. They point things
+out; the user decides. See [Dataflow](docs/ARCHITECTURE.md#dataflow).
+
+Decisions get finer: for one place, a text, a person with all their data, or a
+class such as dates or invoice numbers; and to remove, to keep, or to keep in
+part, such as the initial of a last name. See
+[Decisions](docs/ARCHITECTURE.md#decisions-planned).
+
+The stages are defined so that other providers can answer the same messages
+later. See [Optional services](docs/ARCHITECTURE.md#optional-services-planned).
 
 **Progress:** this flow works from end to end with a placeholder quick scan of
 four plain patterns. The language scan and text recognition are reported as not
-run, so files with text are not cleared yet.
+run.
 
 - Pattern detectors with checksum validation and surrounding-word context
 - Name detection with a local model, plus user allow and deny lists
@@ -150,6 +158,11 @@ Three v1 decisions keep this straightforward to add:
 - every finding points to an area on a page, whether or not text exists there;
 - M1 already erases image pixels under an area;
 - scanned pages are identified and reported from M1 onwards.
+
+**Later: optional services.** Text recognition, language or LLM providers, context
+from an API, and an audit server, each connected to one stage by a separate
+program. Kommissar stays complete without them. See
+[Optional services](docs/ARCHITECTURE.md#optional-services-planned).
 
 ## PDF leak checklist
 

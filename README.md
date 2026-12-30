@@ -2,11 +2,11 @@
 A linux native data redaction and pii scanner utility
 
 Kommissar finds personal data in PDF, OpenDocument, Microsoft Office and CSV
-files, and produces a verified clean copy. It works entirely offline and is
+files, shows what is hidden in them, and makes a clean copy. It works entirely offline and is
 designed for KDE Plasma 6.
 
-**Status:** early development. The command line can redact PDFs; the application
-starts its sandboxed engine, but cannot open documents yet.
+**Status:** early development. PDFs can be opened, looked through and redacted,
+in the application and on the command line. Names are not found automatically yet.
 
 - [v1 roadmap and goals](ROADMAP.md)
 - [Architecture and tooling](docs/ARCHITECTURE.md)
@@ -23,20 +23,25 @@ cmake --build --preset release
 ./build/release/bin/kommissar-gui
 ```
 
-## Redacting a PDF
+## Using the application
+
+Open or drop a PDF. The list on the right shows what looks like personal data,
+text on the pages that you cannot see, and what is hidden in the file. Type a
+name to remove it everywhere, or use *Mark Area* to draw boxes. *Create Clean
+Copy* shows the result in the same way, so that you can look through it before
+you save it.
+
+## Redacting a PDF on the command line
 
 ```
-kommissar redact letter.pdf -o clean.pdf --allow-uncleared \
+kommissar redact letter.pdf -o clean.pdf \
     --term "Zebedee Quill" --area 1:50,60,200,90
 kommissar verify clean.pdf --term "Zebedee Quill"
 ```
 
-`kommissar scan letter.pdf` lists what looks like personal data, and
+`kommissar scan letter.pdf` lists hidden parts and what looks like personal data, and
 `redact --find all` removes it. The scanner is a placeholder: it knows a few
 patterns such as email addresses and phone numbers, and no names.
-
-A result is written only if two reviews clear it. One of them needs the scan for
-names, which does not exist yet, so `--allow-uncleared` is needed for now.
 
 The program is `build/release/bin/kommissar`. Text inside images is not found
 either: the report lists the pages to look at. Do not rely on it for real

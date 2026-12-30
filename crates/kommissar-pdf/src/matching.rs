@@ -190,6 +190,7 @@ mod tests {
             bounds: Rect::ZERO,
             vertical: false,
             tag: None,
+            unseen: None,
         }
     }
 

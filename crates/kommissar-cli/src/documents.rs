@@ -9,7 +9,8 @@ use std::process::ExitCode;
 use kommissar_engine::client::Worker;
 use kommissar_engine::protocol::ErrorCode;
 use kommissar_model::{
-    Dropped, Job, Kind, Leftovers, NotChecked, Obstacle, Refusal, Report, Scan, Stage, Triage,
+    Dropped, HiddenKind, Job, Kind, Leftovers, NotChecked, Obstacle, PageInfo, Refusal, Report,
+    Scan, Stage,
 };
 use tempfile::NamedTempFile;
 
@@ -60,8 +61,8 @@ fn read_options(args: &[OsString]) -> Result<Options, Stop> {
 
 fn run_scan(options: &Options) -> Outcome {
     let job = &options.job;
-    let other = !job.terms.is_empty() || !job.areas.is_empty() || job.flatten;
-    if options.output.is_some() || options.force || other || options.allow_uncleared {
+    let other = !job.is_empty() || job.flatten;
+    if options.output.is_some() || options.force || other {
         return Err(Stop::Usage("scan only takes --find and --show".into()));
     }
     let kinds = if options.find.is_empty() {
@@ -91,7 +92,7 @@ fn add_findings(program: &Path, input: &mut File, options: &Options) -> Result<J
         input.rewind().map_err(failed("cannot read the file"))?;
         job.found = scan.findings.into_iter().map(|f| f.text).collect();
     }
-    if job.texts().next().is_none() && job.areas.is_empty() {
+    if job.is_empty() {
         return Err(Stop::Failed(
             "nothing was found, so nothing was written".into(),
         ));
@@ -143,19 +144,6 @@ fn run_redact(options: &Options) -> Outcome {
         // Something that had to go is still there. This cannot be overridden.
         return Err(Stop::Failed(explain(ErrorCode::Refused(Refusal::NotClean))));
     }
-    if !reviews.is_cleared() {
-        println!("NOT CLEARED. The review of the result without context says:");
-        print_scan(&reviews.blind, false);
-        if !options.allow_uncleared {
-            return Err(Stop::Failed(
-                "the result is not cleared, so nothing was written; \
-                 --allow-uncleared writes it anyway"
-                    .into(),
-            ));
-        }
-        println!();
-    }
-
     let error = "cannot write the output";
     result.as_file().sync_all().map_err(failed(error))?;
     let saved = if options.force {
@@ -165,11 +153,15 @@ fn run_redact(options: &Options) -> Outcome {
     };
     saved.map_err(|e| failed(error)(e.error))?;
     print_report(&report);
+    if !reviews.is_cleared() {
+        println!("\nPLEASE CHECK. This is still in the result:");
+        print_scan(&reviews.blind, false);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 fn run_verify(options: Options) -> Outcome {
-    if options.output.is_some() || options.force || options.allow_uncleared || options.job.flatten {
+    if options.output.is_some() || options.force || options.job.flatten || options.job.hidden_text {
         return Err(Stop::Usage("verify does not write anything".into()));
     }
     if !options.find.is_empty() || options.show {
@@ -191,7 +183,7 @@ fn run_verify(options: Options) -> Outcome {
 }
 
 fn needs_a_target(options: &Options) -> Result<(), Stop> {
-    if options.job.areas.is_empty() && options.job.terms.is_empty() {
+    if options.job.is_empty() {
         let message = "nothing to look for: use --find, --term, --terms-file or --area";
         return Err(Stop::Usage(message.into()));
     }
@@ -229,7 +221,7 @@ fn print_scan(scan: &Scan, show: bool) {
         }
         println!();
     }
-    let pages = |wanted: fn(&Triage) -> bool| {
+    let pages = |wanted: fn(&PageInfo) -> bool| {
         let pages = scan.pages.iter().filter(|p| wanted(p));
         list(&pages.map(|p| p.page).collect::<Vec<_>>())
     };
@@ -237,9 +229,21 @@ fn print_scan(scan: &Scan, show: bool) {
     if !skipped.is_empty() {
         println!("Empty pages: {skipped}");
     }
-    if !scan.hints.is_empty() {
-        let count = scan.hints.len();
-        println!("Hints from metadata, form fields and notes: {count}");
+    if !scan.hidden.is_empty() {
+        println!("Hidden parts:");
+    }
+    for part in &scan.hidden {
+        let mut pages: Vec<_> = part.areas.iter().map(|a| a.page).collect();
+        pages.dedup();
+        print!("  {}", hidden(part.kind));
+        if !pages.is_empty() {
+            print!(" on pages {}", list(&pages));
+        }
+        if show {
+            let text = [part.label.as_str(), part.text.as_str()].join(" ");
+            print!(": {}", text.trim().escape_debug());
+        }
+        println!();
     }
     for stage in &scan.not_run {
         match stage {
@@ -317,6 +321,26 @@ fn print_not_checked(not_checked: &NotChecked) {
 fn list(pages: &[u32]) -> String {
     let pages: Vec<_> = pages.iter().map(ToString::to_string).collect();
     pages.join(", ")
+}
+
+fn hidden(kind: HiddenKind) -> &'static str {
+    match kind {
+        HiddenKind::Metadata => "metadata",
+        HiddenKind::Attachment => "attachment",
+        HiddenKind::Script => "script",
+        HiddenKind::Bookmark => "bookmark",
+        HiddenKind::Link => "link target",
+        HiddenKind::FormField => "form field",
+        HiddenKind::Note => "note",
+        HiddenKind::AlternativeText => "alternative text",
+        HiddenKind::LayerText => "text in a hidden layer",
+        HiddenKind::InvisibleText => "invisible text",
+        HiddenKind::CoveredText => "covered text",
+        HiddenKind::WhiteText => "white text",
+        HiddenKind::OffPageText => "text off the page",
+        HiddenKind::EarlierVersion => "earlier version",
+        HiddenKind::UnusedData => "unused data",
+    }
 }
 
 fn dropped(part: Dropped) -> &'static str {

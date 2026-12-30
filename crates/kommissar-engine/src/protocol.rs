@@ -6,14 +6,16 @@
 
 use std::io::{self, Read, Write};
 
-use kommissar_model::{Job, Kind, Leftovers, Refusal, Report, Scan};
+use kommissar_model::{
+    Job, Kind, Leftovers, Occurrences, PageSize, Refusal, Rendered, Report, Scan,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Version of the protocol. Both sides must use the same one.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Largest accepted message. Page images do not travel in messages.
-pub const MAX_MESSAGE: u32 = 1024 * 1024;
+pub const MAX_MESSAGE: u32 = 16 * 1024 * 1024;
 
 /// A request to the worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +35,22 @@ pub enum Call {
     Hello {
         /// The caller's [`PROTOCOL_VERSION`].
         protocol: u32,
+    },
+    /// Opens the first file for display. Answered with the [`PageSize`] of
+    /// every page.
+    Open,
+    /// Draws a page of the first file and writes its pixels to the start of the
+    /// second one. Answered with a [`Rendered`].
+    Page {
+        /// Page number, starting at 1.
+        page: u32,
+        /// Wanted width in pixels. The result can be smaller.
+        width: u32,
+    },
+    /// Looks for a text in the first file. Answered with [`Occurrences`].
+    Find {
+        /// The text.
+        text: String,
     },
     /// Looks for personal data in the first file. Answered with a [`Scan`].
     Scan {
@@ -54,6 +72,12 @@ pub enum Call {
 pub enum Answer {
     /// To [`Call::Hello`].
     Hello(Hello),
+    /// To [`Call::Open`].
+    Pages(Vec<PageSize>),
+    /// To [`Call::Page`].
+    Rendered(Rendered),
+    /// To [`Call::Find`].
+    Occurrences(Occurrences),
     /// To [`Call::Scan`].
     Scan(Scan),
     /// To [`Call::Redact`].
@@ -238,6 +262,18 @@ mod tests {
         ));
         check::<Response<Report>>(include_str!(
             "../../../protocol/examples/redact-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/open-request.json"));
+        check::<Response<Vec<PageSize>>>(include_str!(
+            "../../../protocol/examples/open-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/page-request.json"));
+        check::<Response<Rendered>>(include_str!(
+            "../../../protocol/examples/page-response.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/find-request.json"));
+        check::<Response<Occurrences>>(include_str!(
+            "../../../protocol/examples/find-response.json"
         ));
         check::<Response<Report>>(include_str!(
             "../../../protocol/examples/refused-response.json"

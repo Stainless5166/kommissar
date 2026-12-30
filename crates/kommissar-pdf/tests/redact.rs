@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kommissar_model::{Area, Dropped, Job, Obstacle, Origin, Refusal, Report};
-use kommissar_pdf::{contents, redact, verify};
+use kommissar_model::{Area, Dropped, HiddenKind, Job, Obstacle, Refusal, Report};
+use kommissar_pdf::{Viewer, contents, redact, verify};
 use kommissar_testdocs::{FIRST_NAME, PDF_MARKERS, Pdf, hostile_pdf, marker};
 
 const NAME: &str = "Zebedee Quill";
@@ -434,21 +434,90 @@ fn pages_are_sorted_by_what_they_need() {
     }
 }
 
+/// Nothing in the test document may escape the user's eye.
 #[test]
-fn hints_come_from_outside_the_pages() {
-    let hints = contents(&hostile_pdf()).unwrap().hints;
-    let all: Vec<_> = hints.iter().map(|h| (h.origin, h.text.as_str())).collect();
-    for (origin, place) in [
-        (Origin::Metadata, "document information"),
-        (Origin::FormField, "form field value"),
-        (Origin::Annotation, "annotation"),
+fn every_hidden_part_is_listed() {
+    let hidden = contents(&hostile_pdf()).unwrap().hidden;
+    for (place, kind) in [
+        ("invisible text", HiddenKind::InvisibleText),
+        ("hidden optional layer", HiddenKind::LayerText),
+        ("alternative text", HiddenKind::AlternativeText),
+        ("form field value", HiddenKind::FormField),
+        ("annotation", HiddenKind::Note),
+        ("annotation reply", HiddenKind::Note),
+        ("bookmark", HiddenKind::Bookmark),
+        ("attachment", HiddenKind::Attachment),
+        ("JavaScript", HiddenKind::Script),
+        ("document information", HiddenKind::Metadata),
+        ("XMP metadata", HiddenKind::Metadata),
+        ("unused object", HiddenKind::UnusedData),
+        ("earlier revision", HiddenKind::EarlierVersion),
     ] {
         let name = marker(place);
-        assert!(
-            all.iter().any(|(o, t)| *o == origin && t.contains(&name)),
-            "{place}: {all:?}"
-        );
+        let listed = hidden
+            .iter()
+            .any(|h| h.kind == kind && h.text.contains(&name));
+        assert!(listed, "{place}: {hidden:#?}");
     }
+    // And none is left afterwards.
+    let job = Job {
+        hidden_text: true,
+        ..Job::default()
+    };
+    let (clean, _) = redact(&hostile_pdf(), &job).unwrap();
+    assert_eq!(contents(&clean).unwrap().hidden, []);
+}
+
+#[test]
+fn text_that_cannot_be_seen_is_recognised() {
+    let word = "BT /F 12 Tf 20 50 Td (Zebedee) Tj ET";
+    for (content, kind) in [
+        (
+            format!("{word} 0 40 90 30 re f"),
+            Some(HiddenKind::CoveredText),
+        ),
+        (format!("1 g {word}"), Some(HiddenKind::WhiteText)),
+        (
+            format!("1 0 0 1 0 900 cm {word}"),
+            Some(HiddenKind::OffPageText),
+        ),
+        (
+            format!("0 0 5 5 re W n {word}"),
+            Some(HiddenKind::OffPageText),
+        ),
+        (format!("0 40 90 30 re f 1 g {word}"), None),
+        (format!("{word} 100 40 90 30 re f"), None),
+        // An outline and a line under the text cover nothing.
+        (format!("{word} 0 40 90 30 re S 0 40 90 1 re f"), None),
+    ] {
+        let hidden = contents(&page(&content, "", &[])).unwrap().hidden;
+        let kinds: Vec<_> = hidden.iter().map(|h| h.kind).collect();
+        assert_eq!(kinds, kind.into_iter().collect::<Vec<_>>(), "{content}");
+    }
+}
+
+#[test]
+fn the_viewer_draws_and_finds() {
+    let viewer = Viewer::new(&page(
+        "0 0 1 rg 0 0 2000 2000 re f BT 1 g /F 12 Tf 20 50 Td (Ann, ann) Tj ET",
+        "",
+        &[],
+    ))
+    .unwrap();
+    let size = viewer.sizes()[0];
+    let (drawn, pixels) = viewer.render(1, 300).unwrap();
+    assert_eq!(drawn.width, 300);
+    assert_eq!(pixels.len(), (drawn.width * drawn.height * 4) as usize);
+    assert_eq!(pixels[..4], [0, 0, 255, 255]);
+    assert_eq!(viewer.render(2, 300), Err(Refusal::BadJob));
+    let found = viewer.find("ANN").unwrap();
+    assert_eq!((found.count, found.areas.len()), (2, 2));
+    assert!(
+        found
+            .areas
+            .iter()
+            .all(|a| a.x0 > 19.0 && a.y1 < size.height)
+    );
 }
 
 /// These people share their names with parts of nearly every PDF.
@@ -478,7 +547,6 @@ fn names_that_are_also_pdf_words_can_be_removed() {
 fn refuses_unusable_input() {
     let input = page("", "", &[]);
     assert_eq!(redact(b"not a PDF", &terms(&[NAME])), Err(Refusal::Damaged));
-    assert_eq!(redact(&input, &terms(&[])), Err(Refusal::BadJob));
     assert_eq!(redact(&input, &terms(&[" - "])), Err(Refusal::BadJob));
     let mut elsewhere = area(0.0, 0.0, 10.0, 10.0);
     elsewhere.areas[0].page = 2;

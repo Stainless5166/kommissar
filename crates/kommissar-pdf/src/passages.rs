@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use hayro_interpret::kurbo::Point;
-use kommissar_model::{Area, Contents, Mark, Passage, Triage};
+use kommissar_model::{Area, Contents, Mark, PageInfo, Passage, Refusal};
 
 use crate::analyse::{Glyph, Reader};
 use crate::normalize::Source;
-use crate::{Result, matching, note_unchecked, number};
+use crate::{Result, hidden, matching, note_unchecked, number};
 
 /// Narrowest gap that counts as a space, as a part of the font size.
 const SPACE: f64 = 0.15;
@@ -17,32 +17,42 @@ pub(crate) fn read(input: &[u8]) -> Result<Contents> {
     let source = Source::load(input)?;
     let reader = Reader::new(input)?;
     let mut contents = Contents {
-        hints: source.hints(),
         ..Contents::default()
     };
-    for index in 0..reader.page_count() {
+    let trees: Vec<_> = (0..source.page_count()).map(|i| source.page(i)).collect();
+    if trees.len() != reader.page_count() {
+        return Err(Refusal::Damaged);
+    }
+    let mut views = Vec::with_capacity(trees.len());
+    for (index, tree) in trees.iter().enumerate() {
         let page = number(index + 1);
         let view = reader.page(index, &HashSet::new());
         note_unchecked(&mut contents.not_checked, page, &view);
-        let passage = passage(page, &view.glyphs);
+        let all: Vec<usize> = (0..view.glyphs.len()).collect();
+        let passage = passage(page, &view.glyphs, &all);
         let language = passage.text.contains(char::is_alphanumeric);
         // Drawings next to text are usually lines and logos. On a page without
         // any text they may be the text.
         let ocr = view.images > 0 || view.has_unreadable_text() || (!language && view.has_shapes);
-        contents.pages.push(Triage {
+        contents.pages.push(PageInfo {
             page,
+            width: view.size.0,
+            height: view.size.1,
+            editable: tree.is_ok(),
             language,
             ocr,
         });
         contents.passages.push(passage);
+        views.push(view);
     }
+    contents.hidden = hidden::find(input, &source, &trees, &views, &contents.passages)?;
     Ok(contents)
 }
 
-fn passage(page: u32, glyphs: &[Glyph]) -> Passage {
+/// The text of some of the characters on a page.
+pub(crate) fn passage(page: u32, glyphs: &[Glyph], indices: &[usize]) -> Passage {
     let mut passage = Passage::default();
-    let all: Vec<usize> = (0..glyphs.len()).collect();
-    for (line, indices) in (0..).zip(matching::lines(glyphs, &all)) {
+    for (line, indices) in (0..).zip(matching::lines(glyphs, indices)) {
         let mut previous: Option<&Glyph> = None;
         for glyph in indices.into_iter().map(|i| &glyphs[i]) {
             let ends_in_space = passage.text.ends_with(char::is_whitespace);

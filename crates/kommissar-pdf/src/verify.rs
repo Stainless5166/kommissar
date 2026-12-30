@@ -46,7 +46,7 @@ const MAX_DEPTH: usize = 64;
 
 pub(crate) fn check(input: &[u8], job: &Job) -> Result<Leftovers> {
     let terms = Terms::new(job.texts())?;
-    if terms.is_empty() && job.areas.is_empty() {
+    if terms.is_empty() && job.texts().next().is_some() {
         return Err(Refusal::BadJob);
     }
     let reader = Reader::new(input)?;

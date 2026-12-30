@@ -2,14 +2,14 @@
 //!
 //! The way of a document through these types:
 //!
-//! 1. A format crate turns it into [`Contents`]: text, hints from outside the
-//!    pages, and which pages need the slow stages.
+//! 1. A format crate turns it into [`Contents`]: text, hidden parts, and
+//!    which pages need the slow stages.
 //! 2. Detectors search the text, and [`Passage::locate`] maps what they find
 //!    back to the page. The result is a [`Scan`] with [`Finding`]s.
 //! 3. The user accepts findings, whose texts become [`Job::found`], and adds
 //!    terms and areas by hand.
 //! 4. The format crate carries out the [`Job`] and returns a [`Report`].
-//! 5. Two [`Reviews`] of the finished file decide whether it is cleared.
+//! 5. Two [`Reviews`] of the finished file tell the user what to look at.
 //!
 //! Only a [`Scan`] contains text from the document, because the user has to see
 //! it. It must never be logged.
@@ -33,6 +33,9 @@ pub struct Job {
     /// Areas to erase.
     #[serde(default)]
     pub areas: Vec<Area>,
+    /// Remove text that is drawn but cannot be seen. See [`HiddenPart::optional`].
+    #[serde(default)]
+    pub hidden_text: bool,
     /// Replace pages that cannot be rewritten safely with a picture, instead
     /// of refusing the document.
     #[serde(default)]
@@ -40,6 +43,12 @@ pub struct Job {
 }
 
 impl Job {
+    /// Whether the job names nothing to remove. Hidden parts go in any case.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.texts().next().is_none() && self.areas.is_empty() && !self.hidden_text
+    }
+
     /// Every text to remove: the terms, then the accepted findings.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         self.terms.iter().chain(&self.found).map(String::as_str)
@@ -59,6 +68,33 @@ pub struct Area {
     pub x1: f64,
     /// Bottom edge.
     pub y1: f64,
+}
+
+/// Size of a page as displayed, in points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PageSize {
+    /// Width.
+    pub width: f64,
+    /// Height.
+    pub height: f64,
+}
+
+/// Where a text occurs on the pages.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Occurrences {
+    /// How often it occurs.
+    pub count: u32,
+    /// Everything it covers. One occurrence can cover several areas.
+    pub areas: Vec<Area>,
+}
+
+/// Size of a drawn page, in pixels of four bytes: red, green, blue, unused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rendered {
+    /// Pixels per row.
+    pub width: u32,
+    /// Number of rows.
+    pub height: u32,
 }
 
 /// What was done to a document.
@@ -263,20 +299,27 @@ impl Kind {
 pub struct Contents {
     /// The text, one passage for each page.
     pub passages: Vec<Passage>,
-    /// What to do with each page.
-    pub pages: Vec<Triage>,
-    /// Text from outside the pages.
-    pub hints: Vec<Hint>,
+    /// Size and needs of each page.
+    pub pages: Vec<PageInfo>,
+    /// What a reader of the pages does not see.
+    pub hidden: Vec<HiddenPart>,
     /// What could not be inspected.
     pub not_checked: NotChecked,
 }
 
-/// Which of the slow stages a page needs. A page that needs none is skipped,
-/// so both are left out only if there is certainly nothing for them to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Triage {
+/// Size of a page, and which of the slow stages it needs. A page that needs none
+/// is skipped, so both are left out only if there is certainly nothing to read.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PageInfo {
     /// Page number, starting at 1.
     pub page: u32,
+    /// Width as displayed, in points.
+    pub width: f64,
+    /// Height as displayed, in points.
+    pub height: f64,
+    /// Whether text can be removed from the page. If not, it can only be
+    /// turned into a picture.
+    pub editable: bool,
     /// The page has text, for the language scan.
     pub language: bool,
     /// The page has images, drawings or unreadable characters that may show
@@ -284,28 +327,61 @@ pub struct Triage {
     pub ocr: bool,
 }
 
-/// Text that is not on a page but tells what to look for there, such as the
-/// author's name. It seeds the language scan. Redaction always drops it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hint {
-    /// Where it comes from.
-    pub origin: Origin,
-    /// What the file calls it, such as `Author` or the name of a form field.
+/// Something in the file that a reader of the page does not see.
+///
+/// It is shown to the user, and seeds the language scan: metadata often says
+/// who a document is about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HiddenPart {
+    /// What it is.
+    pub kind: HiddenKind,
+    /// What the file calls it, such as `Author` or the name of an attachment.
     pub label: String,
-    /// The text.
+    /// Its text, as far as there is any.
     pub text: String,
+    /// Whether the text was too long to be given completely.
+    pub shortened: bool,
+    /// Where it is, if it has a place on a page.
+    pub areas: Vec<Area>,
+    /// Whether it stays unless [`Job::hidden_text`] is set. Everything else is
+    /// always removed.
+    pub optional: bool,
 }
 
-/// Where a [`Hint`] comes from.
+/// Kinds of [`HiddenPart`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Origin {
-    /// Document information.
+pub enum HiddenKind {
+    /// Title, author and similar.
     Metadata,
+    /// An embedded file.
+    Attachment,
+    /// A program that runs in the viewer.
+    Script,
+    /// An entry of the table of contents.
+    Bookmark,
+    /// The target of a link.
+    Link,
     /// The value of a form field.
     FormField,
     /// The author or text of a note.
-    Annotation,
+    Note,
+    /// A description for screen readers, or a replacement used when copying.
+    AlternativeText,
+    /// Text in a layer that is switched off.
+    LayerText,
+    /// Text that is drawn without colour, as text recognition does over scans.
+    InvisibleText,
+    /// Text under a filled box or an image, such as a failed redaction.
+    CoveredText,
+    /// White text on the empty page.
+    WhiteText,
+    /// Text beyond the edge of the page.
+    OffPageText,
+    /// Text of an earlier version that is not in the current one.
+    EarlierVersion,
+    /// Data that nothing in the document refers to.
+    UnusedData,
 }
 
 /// A slow stage of a scan.
@@ -323,10 +399,10 @@ pub enum Stage {
 pub struct Scan {
     /// One entry for each different text.
     pub findings: Vec<Finding>,
-    /// Which pages need the slow stages.
-    pub pages: Vec<Triage>,
-    /// Text from outside the pages.
-    pub hints: Vec<Hint>,
+    /// Size and needs of each page.
+    pub pages: Vec<PageInfo>,
+    /// What a reader of the pages does not see.
+    pub hidden: Vec<HiddenPart>,
     /// Stages that at least one page needs, but that did not run.
     pub not_run: Vec<Stage>,
     /// What could not be inspected.
@@ -354,11 +430,17 @@ pub struct Reviews {
 }
 
 impl Reviews {
-    /// Whether the file may be exported. A stage that did not run counts
-    /// against it, so that a missing reviewer never clears a file.
+    /// Whether there is nothing left for the user to look at. A stage that did
+    /// not run counts as something to look at.
+    ///
+    /// This is advice. The user decides about the export, except that
+    /// [`Reviews::informed`] has to be clean.
     #[must_use]
     pub fn is_cleared(&self) -> bool {
-        self.informed.is_clean() && self.blind.findings.is_empty() && self.blind.not_run.is_empty()
+        self.informed.is_clean()
+            && self.blind.findings.is_empty()
+            && self.blind.hidden.is_empty()
+            && self.blind.not_run.is_empty()
     }
 }
 

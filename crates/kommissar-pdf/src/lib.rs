@@ -17,6 +17,7 @@ mod analyse;
 mod assemble;
 mod edit;
 mod flatten;
+mod hidden;
 mod matching;
 mod normalize;
 mod passages;
@@ -24,7 +25,10 @@ mod verify;
 
 use std::collections::HashSet;
 
-use kommissar_model::{Contents, Job, Leftovers, NotChecked, Obstacle, Refusal, Report};
+use kommissar_model::{
+    Area, Contents, Job, Leftovers, NotChecked, Obstacle, Occurrences, PageSize, Refusal, Rendered,
+    Report,
+};
 
 use analyse::{Glyph, PageView};
 use assemble::{Output, PageOutput};
@@ -44,7 +48,7 @@ pub const MAX_FILE: usize = 512 * 1024 * 1024;
 /// Returns why the document was refused. No partial result is ever returned.
 pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
     let terms = matching::Terms::new(job.texts())?;
-    if terms.is_empty() && job.areas.is_empty() {
+    if terms.is_empty() && job.texts().next().is_some() {
         return Err(Refusal::BadJob);
     }
     let source = Source::load(input)?;
@@ -84,7 +88,17 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
             if !source.has_layers() && !view.same_content(&original.page(index, &none)) {
                 return Err(Obstacle::Text);
             }
-            edit::page(tree, &tagged.tags, &reader, index, &view, &terms, &areas).map(|e| (e, view))
+            edit::page(
+                tree,
+                &tagged.tags,
+                &reader,
+                index,
+                &view,
+                &terms,
+                &areas,
+                job.hidden_text,
+            )
+            .map(|e| (e, view))
         });
         match edited {
             Ok((edits, view)) => {
@@ -150,12 +164,80 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
 ///
 /// Reads the pages in the same way as [`redact`], so that whatever is found in
 /// a passage can also be removed. Parts that redaction always drops, such as
-/// metadata, are only returned as hints.
+/// metadata, are returned as hidden parts.
 ///
 /// # Errors
 /// Returns why the document could not be read.
 pub fn contents(input: &[u8]) -> Result<Contents> {
     passages::read(input)
+}
+
+/// A document that is open for display.
+pub struct Viewer(analyse::Reader);
+
+impl Viewer {
+    /// Opens a document.
+    ///
+    /// # Errors
+    /// Returns why the document could not be read.
+    pub fn new(input: &[u8]) -> Result<Self> {
+        analyse::Reader::new(input).map(Self)
+    }
+
+    /// The size of every page.
+    #[must_use]
+    pub fn sizes(&self) -> Vec<PageSize> {
+        let pages = self.0.pdf.pages().iter();
+        let sizes = pages.map(|p| p.render_dimensions());
+        let size = |(width, height): (f32, f32)| PageSize {
+            width: width.into(),
+            height: height.into(),
+        };
+        sizes.map(size).collect()
+    }
+
+    /// Finds a text, in the same way as [`redact`] does.
+    ///
+    /// # Errors
+    /// Fails if the text has no letters or digits.
+    pub fn find(&self, text: &str) -> Result<Occurrences> {
+        let terms = matching::Terms::new([text])?;
+        if terms.is_empty() {
+            return Err(Refusal::BadJob);
+        }
+        let mut found = Occurrences::default();
+        for index in 0..self.0.page_count() {
+            let glyphs = self.0.page(index, &HashSet::new()).glyphs;
+            let matches = terms.find(&glyphs, |_| false);
+            found.count += matches.counts.iter().sum::<u32>();
+            let boxes = edit::term_boxes(&glyphs, &matches.matched);
+            found.areas.extend(boxes.iter().map(|corners| {
+                let r = flatten::bounds(corners);
+                Area {
+                    page: number(index + 1),
+                    x0: r.x0,
+                    y0: r.y0,
+                    x1: r.x1,
+                    y1: r.y1,
+                }
+            }));
+        }
+        Ok(found)
+    }
+
+    /// Draws a page, `width` pixels wide, on white. Page numbers start at 1.
+    ///
+    /// # Errors
+    /// Fails if there is no such page, or it has no usable size.
+    pub fn render(&self, page: u32, width: u32) -> Result<(Rendered, Vec<u8>)> {
+        flatten::render(&self.0, page, width)
+    }
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Viewer")
+    }
 }
 
 /// Searches a document for anything `job` says should not be there.

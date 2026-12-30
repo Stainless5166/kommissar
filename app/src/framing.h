@@ -13,7 +13,7 @@
 class FrameReader {
 public:
     /** Largest accepted message. */
-    static constexpr quint32 MaxMessage = 1024 * 1024;
+    static constexpr quint32 MaxMessage = 16 * 1024 * 1024;
 
     void append(const QByteArray &bytes);
 

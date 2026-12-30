@@ -1,10 +1,11 @@
 //! The worker side: answers requests from inside the sandbox.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 
 use kommissar_model::{Job, Kind};
+use kommissar_pdf::Viewer;
 
 use crate::protocol::{
     Answer, Call, ErrorCode, Hello, Outcome, PROTOCOL_VERSION, Request, Response, read_message,
@@ -42,10 +43,13 @@ pub fn run(files: u32) -> i32 {
     }
 }
 
-/// Files opened by the caller. Each is used once.
+/// Files opened by the caller.
 #[derive(Default)]
 struct Documents {
+    /// Read once, on the first request that needs it.
     input: Option<File>,
+    bytes: Option<Vec<u8>>,
+    viewer: Option<Viewer>,
     output: Option<File>,
 }
 
@@ -62,35 +66,60 @@ impl Documents {
         Self {
             input: file(0, 3),
             output: file(1, 4),
+            ..Self::default()
         }
     }
 
-    fn read(&mut self) -> Result<Vec<u8>, ErrorCode> {
-        let input = self.input.take().ok_or(ErrorCode::File)?;
-        let mut bytes = Vec::new();
-        // One byte over the limit is enough for the document to be refused.
-        let read = input
-            .take(kommissar_pdf::MAX_FILE as u64 + 1)
-            .read_to_end(&mut bytes);
-        read.map(|_| bytes).map_err(|_| ErrorCode::File)
+    fn read(&mut self) -> Result<&[u8], ErrorCode> {
+        if let Some(input) = self.input.take() {
+            let mut bytes = Vec::new();
+            // One byte over the limit is enough for the document to be refused.
+            let read = input
+                .take(kommissar_pdf::MAX_FILE as u64 + 1)
+                .read_to_end(&mut bytes);
+            read.map_err(|_| ErrorCode::File)?;
+            self.bytes = Some(bytes);
+        }
+        self.bytes.as_deref().ok_or(ErrorCode::File)
+    }
+
+    /// Replaces what is in the output.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ErrorCode> {
+        let output = self.output.as_mut().ok_or(ErrorCode::File)?;
+        let written = output.rewind().and_then(|()| output.write_all(bytes));
+        written.map_err(|_| ErrorCode::File)
+    }
+
+    fn open(&mut self) -> Result<&Viewer, ErrorCode> {
+        if self.viewer.is_none() {
+            let viewer = Viewer::new(self.read()?).map_err(ErrorCode::Refused)?;
+            self.viewer = Some(viewer);
+        }
+        self.viewer.as_ref().ok_or(ErrorCode::File)
+    }
+
+    fn page(&mut self, page: u32, width: u32) -> Result<Answer, ErrorCode> {
+        let drawn = self.open()?.render(page, width);
+        let (size, pixels) = drawn.map_err(ErrorCode::Refused)?;
+        self.write(&pixels)?;
+        Ok(Answer::Rendered(size))
     }
 
     fn scan(&mut self, kinds: &[Kind]) -> Result<Answer, ErrorCode> {
-        let contents = kommissar_pdf::contents(&self.read()?);
+        let contents = kommissar_pdf::contents(self.read()?);
         let contents = contents.map_err(ErrorCode::Refused)?;
         Ok(Answer::Scan(scan::scan(contents, kinds)))
     }
 
     fn redact(&mut self, job: &Job) -> Result<Answer, ErrorCode> {
-        let input = self.read()?;
-        let mut output = self.output.take().ok_or(ErrorCode::File)?;
-        let (bytes, report) = kommissar_pdf::redact(&input, job).map_err(ErrorCode::Refused)?;
-        output.write_all(&bytes).map_err(|_| ErrorCode::File)?;
+        let done = kommissar_pdf::redact(self.read()?, job);
+        let (bytes, report) = done.map_err(ErrorCode::Refused)?;
+        self.write(&bytes)?;
         Ok(Answer::Report(report))
     }
 
     fn verify(&mut self, job: &Job) -> Result<Answer, ErrorCode> {
-        let leftovers = kommissar_pdf::verify(&self.read()?, job);
+        let leftovers = kommissar_pdf::verify(self.read()?, job);
         leftovers.map(Answer::Leftovers).map_err(ErrorCode::Refused)
     }
 }
@@ -127,6 +156,12 @@ fn serve(
                 Ok(Answer::Hello(hello()))
             }
             _ if !greeted => Err(ErrorCode::UnexpectedRequest),
+            Call::Open => documents.open().map(|v| Answer::Pages(v.sizes())),
+            Call::Page { page, width } => documents.page(page, width),
+            Call::Find { text } => documents.open().and_then(|viewer| {
+                let found = viewer.find(&text).map_err(ErrorCode::Refused)?;
+                Ok(Answer::Occurrences(found))
+            }),
             Call::Scan { kinds } => documents.scan(&kinds),
             Call::Redact(job) => documents.redact(&job),
             Call::Verify(job) => documents.verify(&job),
