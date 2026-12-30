@@ -63,7 +63,8 @@ proves safety before breadth.
 ### M0: Foundations
 - Cargo workspace and CMake project; one command builds both
 - Engine protocol, version 1, and a C++ window that talks to a Rust worker
-- CI: build, tests, lints, licence and vulnerability checks
+- A single `check` command for all tests, lints, licence and vulnerability checks
+  in both languages, run locally and in CI
 - Synthetic test-document generator (no real personal data, ever)
 
 **Done when** CI builds from a clean checkout and the window shows a reply
@@ -193,7 +194,8 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 | Distribution beyond Flatpak | Flatpak first, distribution packages after v1.0 | M6 |
 
 Decided: MuPDF is used only as an external test tool, never shipped or linked.
-OCR follows v1.
+OCR follows v1. Kommissar ships two binaries, one C++ and one Rust; workers may
+later be split by file type.
 
 ## Main risks
 

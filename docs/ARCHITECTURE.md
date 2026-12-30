@@ -7,14 +7,22 @@ linked together.
 
 ```
 ┌───────────────────────────┐         ┌──────────────────────────────┐
-│ kommissar (C++/QML)       │  JSON   │ kommissar-engine (Rust)      │
+│ kommissar-gui (C++/QML)   │  JSON   │ kommissar worker (Rust)      │
 │ Kirigami UI, review panel │ ──────► │ parse · detect · redact      │
 │ portals, notifications    │ ◄────── │ render · verify              │
-│ never parses a document   │ pixels  │ one sandboxed worker per file│
+│ never parses a document   │ pixels  │ one sandboxed process per file│
 └───────────────────────────┘         └──────────────────────────────┘
                                                       ▲
-                          kommissar CLI (Rust) ───────┘
+        kommissar scan / redact / verify (Rust) ──────┘
 ```
+
+There are two binaries:
+
+| Binary | Language | Role |
+|---|---|---|
+| `kommissar-gui` | C++ | The desktop application |
+| `kommissar` | Rust | Command-line tool. `kommissar worker` is the sandboxed engine, started by the application or by the command line itself |
+
 
 Why processes instead of an in-process bridge (`cxx` or `cxx-qt`):
 
@@ -35,6 +43,18 @@ Why processes instead of an in-process bridge (`cxx` or `cxx-qt`):
    fails, it exits.
 4. The parent writes the final file atomically, and only after verification passes.
 5. Document text never appears in logs, crash reports or error messages.
+
+### Separate workers per file type (later)
+
+v1 has one worker that handles every format. It can later be split into, for
+example, `kommissar-worker-pdf` and `kommissar-worker-office`, so that each
+carries only the parsers and system-call permissions it needs. To keep that open:
+
+- the handshake states which formats and operations a worker supports;
+- one function on each side chooses which program to start for a file type;
+- format crates do not depend on each other, only on `kommissar-model`;
+- workers are found only in the installation directory, never through `PATH`
+  or user settings, so this cannot become a way to load untrusted code.
 
 ### Protocol
 
@@ -107,9 +127,9 @@ crates/
   kommissar-package/    shared ZIP+XML layer; ODF and OOXML
   kommissar-tabular/    CSV and TSV
   kommissar-verify/     independent output checks
-  kommissar-engine/     sandboxed worker and protocol
-  kommissar-cli/        command-line tool
-app/                    C++ and QML application
+  kommissar-engine/     sandboxed worker and protocol (library)
+  kommissar-cli/        builds the `kommissar` binary
+app/                    C++ and QML application, builds `kommissar-gui`
 profiles/               GDPR and health profiles (TOML)
 tests/corpus/           generators for synthetic documents
 tools/mupdf-compare/    test-only comparison with MuPDF (exists now)
@@ -158,6 +178,7 @@ because older long-term-support releases do not carry KDE Frameworks 6.
 | Memory checks | AddressSanitizer and UBSan builds of the C++ code |
 | PDF compatibility | `tools/mupdf-compare`, plus Poppler and PDFium |
 | Supply chain | `cargo-deny`, `cargo-auditable`, REUSE licence headers |
+| One command | `check` runs every linter, analyser and test for both languages and gives one pass or fail, locally and in CI |
 | CI | GitHub Actions |
 
 Library versions are recorded in `Cargo.lock` once M0 lands, not in this document.
