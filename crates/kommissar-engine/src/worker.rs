@@ -162,6 +162,10 @@ fn serve(
                 let found = viewer.find(&text).map_err(ErrorCode::Refused)?;
                 Ok(Answer::Occurrences(found))
             }),
+            Call::Select { page, from, to } => documents.open().and_then(|viewer| {
+                let selected = viewer.select(page, from, to).map_err(ErrorCode::Refused)?;
+                Ok(Answer::Selection(selected))
+            }),
             Call::Scan { kinds } => documents.scan(&kinds),
             Call::Redact(job) => documents.redact(&job),
             Call::Verify(job) => documents.verify(&job),

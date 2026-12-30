@@ -117,6 +117,24 @@ pub struct Occurrences {
     pub places: Vec<Vec<Area>>,
 }
 
+/// A point on a page, in points from the top left.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    /// Distance from the left edge.
+    pub x: f64,
+    /// Distance from the top edge.
+    pub y: f64,
+}
+
+/// The text between two points of a page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Selection {
+    /// The text, with a line break after each line but the last.
+    pub text: String,
+    /// One area for each line.
+    pub areas: Vec<Area>,
+}
+
 /// Size of a drawn page, in pixels of four bytes: red, green, blue, unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rendered {

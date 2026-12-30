@@ -1,25 +1,38 @@
 #!/usr/bin/env bash
-# Runs every test, linter and analyser, and gives one pass or fail.
+# Runs the tests, linters and analysers, and gives one pass or fail.
 #
-#   ./check               use the tools on this machine
-#   ./check --container   build and use the development container
+#   ./check               everything: also builds and tests the application (a release)
+#   ./check --no-build    everything that works without building the application (a pull request)
+#   ./check --quick       formatting, licences and whether the Rust code compiles (a push)
 #
-# A missing tool counts as a failure, so a pass always means everything ran.
+# With --container as well, builds and uses the development container instead of
+# the tools on this machine. A missing tool counts as a failure, so a pass always
+# means that everything in the list ran.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
-if [[ "${1:-}" == --container ]]; then
+level=all container=
+for option in "$@"; do
+    case $option in
+        --quick) level=quick ;;
+        --no-build) level=no-build ;;
+        --container) container=yes ;;
+        *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
+    esac
+done
+
+if [[ -n $container ]]; then
     engine=$(command -v podman || command -v docker) || { echo "podman or docker is needed" >&2; exit 2; }
     "$engine" build -t kommissar-dev -f ci/Containerfile ci || exit 2
     user=(--user "$(id -u):$(id -g)")
     [[ "$engine" == */podman ]] && user=(--userns=keep-id)
     mkdir -p build/container-home
+    options=()
+    [[ $level == all ]] || options=("--$level")
     exec "$engine" run --rm --init "${user[@]}" -v "$PWD:/src:z" -w /src \
         -e HOME=/src/build/container-home -e KOMMISSAR_BUILD_DIR=build/container \
-        kommissar-dev ./check
-elif [[ $# -gt 0 ]]; then
-    sed -n '2,7s/^# \{0,1\}//p' "$0"
-    exit 2
+        -e KOMMISSAR_FUZZ_SECONDS="${KOMMISSAR_FUZZ_SECONDS:-60}" \
+        kommissar-dev ./check "${options[@]}"
 fi
 
 build=${KOMMISSAR_BUILD_DIR:-build/check}
@@ -42,27 +55,56 @@ step() {
     rm -f "$log"
 }
 
-rust_checks() {
+# Redacts real PDF files from other projects and compares the results.
+compare_files() {
+    cargo build --locked -p kommissar-cli &&
+        cargo run "$@" --locked -- --folder "$CARGO_TARGET_DIR/debug/kommissar" \
+            "${KOMMISSAR_CORPUS:-/opt/kommissar-corpus}"
+}
+
+# Neither is part of the product, so each is a workspace of its own.
+compare=(--manifest-path tools/mupdf-compare/Cargo.toml)
+fuzz=(--manifest-path fuzz/Cargo.toml)
+
+format_checks() {
+    local files
+    mapfile -t files < <(find app -name '*.cpp' -o -name '*.h')
     step "rust: format"          cargo fmt --all --check
+    step "mupdf-compare: format" cargo fmt "${compare[@]}" --check
+    step "fuzz: format"          cargo fmt "${fuzz[@]}" --check
+    step "app: format"           clang-format --dry-run --Werror "${files[@]}"
+    step "licences"              reuse lint
+}
+
+rust_checks() {
     step "rust: clippy"          cargo clippy --workspace --all-targets --locked -- -D warnings
     step "rust: tests"           cargo test --workspace --locked --no-fail-fast
     step "rust: dependencies"    cargo deny --locked check
-
-    # A separate workspace, so that the product never depends on MuPDF.
-    local compare=(--manifest-path tools/mupdf-compare/Cargo.toml)
-    step "mupdf-compare: format" cargo fmt "${compare[@]}" --check
     step "mupdf-compare: clippy" cargo clippy "${compare[@]}" --all-targets --locked -- -D warnings
     step "mupdf-compare: tests"  cargo test "${compare[@]}" --locked --no-fail-fast
+    step "fuzz: clippy"          cargo clippy "${fuzz[@]}" --locked -- -D warnings
+    [[ $level == all ]] || return
+    step "mupdf-compare: files"  compare_files "${compare[@]}"
+    step "fuzz: run"             fuzz/run "${KOMMISSAR_FUZZ_SECONDS:-60}"
+}
+
+# The analysers need the code that Qt generates, but nothing compiled.
+generate_code() {
+    local targets
+    mapfile -t targets < <(ninja -C "$1" -t targets all | grep -oE '^[a-z_-]+_autogen:' | tr -d : | sort -u)
+    [[ ${#targets[@]} -gt 0 ]] && cmake --build "$1" --target "${targets[@]}"
 }
 
 app_checks() {
-    local files sources cmake="$build/cmake"
-    mapfile -t files < <(find app -name '*.cpp' -o -name '*.h')
+    local sources cmake="$build/cmake"
     mapfile -t sources < <(find "$PWD/app" -name '*.cpp')
     step "app: configure"        cmake --preset dev -B "$cmake"
-    step "app: build"            cmake --build "$cmake"
-    step "app: format"           clang-format --dry-run --Werror "${files[@]}"
-    step "app: tests"            ctest --test-dir "$cmake" --output-on-failure --no-tests=error
+    if [[ $level == all ]]; then
+        step "app: build"        cmake --build "$cmake"
+        step "app: tests"        ctest --test-dir "$cmake" --output-on-failure --no-tests=error
+    else
+        step "app: generate"     generate_code "$cmake"
+    fi
     step "app: qmllint"          cmake --build "$cmake" --target all_qmllint
     step "app: clang-tidy"       run-clang-tidy -quiet -p "$cmake" -warnings-as-errors='*' "${sources[@]}"
 }
@@ -70,12 +112,16 @@ app_checks() {
 file_checks() {
     step "desktop file"          desktop-file-validate app/data/*.desktop
     step "app metadata"          appstreamcli validate --no-net app/data/*.metainfo.xml
-    step "licences"              reuse lint
 }
 
-rust_checks &
-app_checks &
-file_checks &
+format_checks &
+if [[ $level == quick ]]; then
+    step "rust: compiles"        cargo check --workspace --all-targets --locked &
+else
+    rust_checks &
+    app_checks &
+    file_checks &
+fi
 wait
 
 echo
@@ -84,4 +130,8 @@ if compgen -G "$build/failed.*" >/dev/null; then
     sed 's/^/  /' "$build"/failed.*
     exit 1
 fi
-echo "All checks passed"
+if [[ $level == all ]]; then
+    echo "All checks passed"
+else
+    echo "All checks of --$level passed"
+fi

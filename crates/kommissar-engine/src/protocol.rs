@@ -7,7 +7,8 @@
 use std::io::{self, Read, Write};
 
 use kommissar_model::{
-    Job, Kind, Leftovers, Occurrences, PageSize, Refusal, Rendered, Report, Scan,
+    Job, Kind, Leftovers, Occurrences, PageSize, Position, Refusal, Rendered, Report, Scan,
+    Selection,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -52,6 +53,16 @@ pub enum Call {
         /// The text.
         text: String,
     },
+    /// Reads the text of the first file between two points, as when a user drags
+    /// the mouse from one to the other. Answered with a [`Selection`].
+    Select {
+        /// Page number, starting at 1.
+        page: u32,
+        /// Where the selection starts.
+        from: Position,
+        /// Where it ends. Can be before the start.
+        to: Position,
+    },
     /// Looks for personal data in the first file. Answered with a [`Scan`].
     Scan {
         /// What to look for.
@@ -78,6 +89,8 @@ pub enum Answer {
     Rendered(Rendered),
     /// To [`Call::Find`].
     Occurrences(Occurrences),
+    /// To [`Call::Select`].
+    Selection(Selection),
     /// To [`Call::Scan`].
     Scan(Scan),
     /// To [`Call::Redact`].
@@ -274,6 +287,12 @@ mod tests {
         check::<Request>(include_str!("../../../protocol/examples/find-request.json"));
         check::<Response<Occurrences>>(include_str!(
             "../../../protocol/examples/find-response.json"
+        ));
+        check::<Request>(include_str!(
+            "../../../protocol/examples/select-request.json"
+        ));
+        check::<Response<Selection>>(include_str!(
+            "../../../protocol/examples/select-response.json"
         ));
         check::<Response<Report>>(include_str!(
             "../../../protocol/examples/refused-response.json"

@@ -16,7 +16,8 @@ class WorkerClientTest : public QObject {
     /** Writes a shell script that stands in for the engine. */
     QString fakeEngine(const QByteArray &script)
     {
-        QFile file(m_dir.filePath(QString::fromLatin1(QTest::currentDataTag())));
+        QFile file(m_dir.filePath(
+            QString::fromLatin1(QTest::currentDataTag() != nullptr ? QTest::currentDataTag() : "engine")));
         if (!file.open(QIODevice::WriteOnly)) {
             return {};
         }
@@ -90,6 +91,26 @@ private Q_SLOTS:
         QVERIFY2(client.errorText().contains(error), qPrintable(client.errorText()));
         QTest::qWait(50);
         QCOMPARE(spy.count(), 2);
+    }
+
+    void doesNotWaitForeverForAnAnswer()
+    {
+        WorkerClient client;
+        client.setAnswerLimit(300);
+        client.start(fakeEngine(printExample("hello-response.json")));
+        QTRY_COMPARE(client.state(), State::Ready);
+        // There is no hurry while nothing is asked for.
+        QTest::qWait(500);
+        QCOMPARE(client.state(), State::Ready);
+        int answers = 0;
+        for (int i = 0; i < 2; ++i) {
+            client.request(u"open"_s, {}, [&answers](const WorkerClient::Answer &answer) {
+                answers += answer.result.isUndefined() ? 1 : 0;
+            });
+        }
+        QTRY_COMPARE(client.state(), State::Failed);
+        QCOMPARE(answers, 2);
+        QVERIFY(client.errorText().contains("too long"_L1));
     }
 
     void reportsAMissingEngine()

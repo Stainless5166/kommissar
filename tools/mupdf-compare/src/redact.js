@@ -1,8 +1,9 @@
 // Run by `mutool run`. Usage: redact.js INPUT OUTPUT TERM...
-// Redacts every match and prints one line per match: PAGE X0 Y0 X1 Y1
-var api = typeof mupdf !== "undefined" ? mupdf.Document : Document;
-var doc = api.openDocument(scriptArgs[0]);
+// Redacts every match and prints how many there were.
+var m = typeof mupdf !== "undefined" ? mupdf : this;
+var doc = m.Document.openDocument(scriptArgs[0]);
 var terms = scriptArgs.slice(2);
+var matches = 0;
 
 for (var n = 0; n < doc.countPages(); ++n) {
 	var page = doc.loadPage(n);
@@ -13,11 +14,7 @@ for (var n = 0; n < doc.countPages(); ++n) {
 		text.search(term).forEach(function (hit) {
 			page.createAnnotation("Redact").setQuadPoints(hit);
 			found = true;
-			hit.forEach(function (q) {
-				print(n + 1,
-					Math.min(q[0], q[2], q[4], q[6]), Math.min(q[1], q[3], q[5], q[7]),
-					Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7]));
-			});
+			++matches;
 		});
 	});
 	// false: no black boxes. 2: erase image pixels under the area.
@@ -25,3 +22,4 @@ for (var n = 0; n < doc.countPages(); ++n) {
 		page.applyRedactions(false, 2);
 }
 doc.save(scriptArgs[1], "garbage=4,compress");
+print(matches);

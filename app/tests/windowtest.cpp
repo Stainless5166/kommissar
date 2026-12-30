@@ -139,6 +139,29 @@ private Q_SLOTS:
         QVERIFY(page);
         QTRY_COMPARE(page->status(), PageItem::Status::Shown);
 
+        // With the mouse, from the start of "Dear Zebedee Quill," to its end.
+        const double scale = page->width() / 420;
+        const auto at = [&](double x, double y) {
+            return page->mapToScene(QPointF(x, y) * scale).toPoint();
+        };
+        QTest::mousePress(window, Qt::LeftButton, {}, at(51, 102));
+        QTest::mouseMove(window, at(100, 102));
+        QTest::mouseMove(window, at(200, 102));
+        QTRY_COMPARE(document->selectedText(), u"Dear Zebedee Quill,"_s);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, at(200, 102));
+        QTRY_VERIFY(isShown(window, u"selectionMessage"_s));
+        saveScreenshot(window, u"selection"_s);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_COMPARE(document->items().constFirst().toMap()[u"title"_s], u"Dear Zebedee Quill,"_s);
+        QTRY_VERIFY(!isShown(window, u"selectionMessage"_s));
+        document->removeItem(0);
+        // A click selects what is there: the email address.
+        const auto email = document->marks().constFirst();
+        QTest::mouseClick(window, Qt::LeftButton, {}, at(email.area.center().x(), email.area.center().y()));
+        const auto *view = window->findChild<QQuickItem *>(u"documentView"_s);
+        QTRY_COMPARE(view->property("selected").toInt(), email.item);
+        QCOMPARE(document->selectedText(), QString());
+
         document->addTerm(u"Zebedee Quill"_s);
         QTRY_COMPARE(document->items().constFirst().toMap()[u"details"_s].toString(), u"Found 2 times · page 1"_s);
         document->addBox(1, QRectF(70, 330, 130, 50));

@@ -12,6 +12,7 @@ constexpr QColor KeptColor(200, 110, 0);
 constexpr QColor HiddenColor(150, 20, 150);
 constexpr QColor HiddenPaper(250, 235, 250);
 constexpr QColor SelectedColor(30, 120, 230);
+constexpr QColor SelectionColor(30, 120, 230, 90);
 
 }
 
@@ -41,6 +42,13 @@ void PageItem::paint(QPainter *painter)
                 const QRectF area(mark.area.topLeft() * scale, mark.area.size() * scale);
                 paintMark(painter, mark, area);
             }
+        }
+    }
+    for (const QJsonValue line : m_document->selectedAreas()) {
+        if (line[QStringLiteral("page")].toInt() == m_page) {
+            const QPointF topLeft(line[QStringLiteral("x0")].toDouble(), line[QStringLiteral("y0")].toDouble());
+            const QPointF bottomRight(line[QStringLiteral("x1")].toDouble(), line[QStringLiteral("y1")].toDouble());
+            painter->fillRect(QRectF(topLeft * scale, bottomRight * scale), SelectionColor);
         }
     }
 }
@@ -136,9 +144,11 @@ void PageItem::setDocument(Document *document)
     m_document = document;
     m_image = {};
     if (document != nullptr) {
-        connect(document, &Document::marksChanged, this, [this] {
-            update();
-        });
+        for (const auto signal : {&Document::marksChanged, &Document::selectionChanged}) {
+            connect(document, signal, this, [this] {
+                update();
+            });
+        }
     }
     Q_EMIT documentChanged();
     requestImage();

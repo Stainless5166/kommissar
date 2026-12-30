@@ -61,8 +61,8 @@ public:
 
     /**
      * Asks the running engine for something. Can be called right after start().
-     * The answer takes as long as it takes; stop() ends the wait. Every request
-     * is answered, unless this object is stopped or destroyed.
+     * stop() ends the wait. Every request is answered, unless this object is
+     * stopped or destroyed.
      */
     void request(const QString &method, const QJsonObject &parameters, Reply reply);
 
@@ -74,7 +74,10 @@ public:
     [[nodiscard]] QStringList sandbox() const;
     [[nodiscard]] QString errorText() const;
 
+    /** How long the engine can take to start. */
     void setTimeout(int milliseconds);
+    /** How long it can take for each answer. There is no limit without this. */
+    void setAnswerLimit(int milliseconds);
 
 Q_SIGNALS:
     void stateChanged();
@@ -86,9 +89,13 @@ private:
     void kill();
     void run(const QString &program, const QList<MemoryFile::Pointer> &files);
     void send(const QJsonObject &message);
+    /** Starts to wait for the next answer, if there is one to come. */
+    void waitForAnswer();
 
     QProcess m_process;
     QTimer m_timeout;
+    int m_startLimit = 5000;
+    int m_answerLimit = 0;
     FrameReader m_reader;
     QHash<int, Reply> m_replies;
     QList<QJsonObject> m_waiting;

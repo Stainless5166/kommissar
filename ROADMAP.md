@@ -67,6 +67,8 @@ proves safety before breadth.
 - Engine protocol, version 1, and a C++ window that talks to a Rust worker
 - A single `check` command for all tests, lints, licence and vulnerability checks
   in both languages, run locally and in CI
+- CI in three levels: quick on a push, everything but the application's build on
+  a pull request, and the whole application on a release
 - Synthetic test-document generator (no real personal data, ever)
 
 **Done when** CI builds from a clean checkout and the window shows a reply
@@ -86,15 +88,15 @@ rather than relying on a library's.
 - Verification step and full rewrite of the output
 - `kommissar redact` and `kommissar verify` commands
 
-**Progress:** the engine, both commands and the page viewer are built: it shows
-hidden parts, removes typed texts and drawn boxes, and shows the clean copy.
-Texts can be kept, removed in single places, or removed except for an initial.
-Still to do: selecting text with the mouse, cancelling a long job, PDFium in CI,
-fuzzing, and the MuPDF comparison.
+**Progress:** everything in this list is built. The application also shows hidden
+parts, and texts can be kept, removed in single places, or removed except for an
+initial. What is left is to use it on a real Plasma desktop: so far the window
+has only been tested without one.
 
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
 independent PDF readers (Poppler, PDFium and MuPDF), and the
-[MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set.
+[MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set:
+the PDF files that pypdf and pikepdf test with, as far as MuPDF can read them.
 
 ### M2: Finding people and personal data
 The scan has stages: a quick one that also sorts the pages, then a language scan
@@ -211,7 +213,7 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 - [ ] Zero recoverable markers across all hostile document sets
 - [ ] At least 99% recall for checksummed or fixed-format identifiers
 - [ ] At least 95% recall for person names in English, with precision published
-- [ ] Every parser fuzzed in CI with no open crashes
+- [ ] Every parser fuzzed in the release run with no open crashes
 - [ ] Engine worker has no network access and no filesystem access beyond the
       files it was handed, proven by tests
 - [ ] No original file modified in any test, including crash and disk-full cases
@@ -235,7 +237,7 @@ later be split by file type, and optional connectors will be a program of their 
 | Risk | Response |
 |---|---|
 | Missed personal data creates false confidence | Mandatory review, "not checked" reporting, published accuracy |
-| Our own PDF redactor misses an unusual construct | Refuse or flatten what is not understood; verify every export; compare with three other PDF readers in CI |
+| Our own PDF redactor misses an unusual construct | Refuse or flatten what is not understood; verify every export; compare with three other PDF readers in the tests |
 | `hayro` is young and its text extraction is described as experimental | Pin versions, keep it behind our own interface, contribute fixes upstream |
 | A crafted file attacks the parser | Isolated worker per document, fuzzing, resource limits |
 | Name model is too large or slow for a desktop | Optional download; patterns and lists work without it |

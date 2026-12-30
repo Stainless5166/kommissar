@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use hayro_interpret::kurbo::Point;
-use kommissar_model::{Area, Contents, Mark, PageInfo, Passage, Refusal};
+use kommissar_model::{Area, Contents, Mark, PageInfo, Passage, Position, Refusal, Selection};
 
 use crate::analyse::{Glyph, Reader};
 use crate::normalize::Source;
@@ -78,6 +78,42 @@ pub(crate) fn passage(page: u32, glyphs: &[Glyph], indices: &[usize]) -> Passage
         passage.text.push('\n');
     }
     passage
+}
+
+/// The text between two points, in the order in which the page is read.
+pub(crate) fn between(page: u32, glyphs: &[Glyph], from: Position, to: Position) -> Selection {
+    let all: Vec<usize> = (0..glyphs.len()).collect();
+    let order = matching::lines(glyphs, &all).concat();
+    let [Some(a), Some(b)] = [from, to].map(|p| caret(glyphs, &order, Point::new(p.x, p.y))) else {
+        return Selection::default();
+    };
+    let passage = passage(page, glyphs, &order[a.min(b)..a.max(b)]);
+    let text = passage.text.trim();
+    let start = passage.text.len() - passage.text.trim_start().len();
+    Selection {
+        areas: passage.locate(&(start..start + text.len())),
+        text: text.to_owned(),
+    }
+}
+
+/// How many characters come before a point, seen from the nearest one.
+fn caret(glyphs: &[Glyph], order: &[usize], point: Point) -> Option<usize> {
+    // Next to a line means that line, even if another one is closer below.
+    const ACROSS: f64 = 4.0;
+    let distance = |glyph: &Glyph| {
+        let cell = glyph.transform.transform_rect_bbox(glyph.cell());
+        let x = (cell.x0 - point.x).max(point.x - cell.x1).max(0.0);
+        let y = (cell.y0 - point.y).max(point.y - cell.y1).max(0.0);
+        x.hypot(ACROSS * y)
+    };
+    let nearest = (order.iter().enumerate())
+        .map(|(at, glyph)| (at, &glyphs[*glyph]))
+        .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
+    nearest.map(|(at, glyph)| {
+        // In the character's own direction, so that turned text works as well.
+        let along = (glyph.transform.inverse() * point).x;
+        at + usize::from(along > glyph.cell().center().x)
+    })
 }
 
 /// Whether there is a gap between two characters of a line.

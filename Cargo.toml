@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Test-only and separate on purpose: the product must never depend on MuPDF.
-exclude = ["tools/mupdf-compare"]
+exclude = ["tools/mupdf-compare", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"

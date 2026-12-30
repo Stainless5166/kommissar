@@ -17,6 +17,10 @@ use seccompiler::{
 /// Most memory a worker may map.
 const MAX_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 
+/// Most processor time a worker may use, so that no document can keep one busy
+/// for ever. Far more than any that can be handled needs.
+const MAX_SECONDS: u64 = 60 * 60;
+
 /// Applies every restriction. Must be called while there is only one thread.
 ///
 /// The first `files` descriptors after standard error stay open.
@@ -42,7 +46,11 @@ pub fn limit_process(files: u32) -> io::Result<()> {
         // Core dumps and debuggers would expose document content.
         check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0))?;
     }
-    for (resource, value) in [(libc::RLIMIT_AS, MAX_MEMORY), (libc::RLIMIT_CORE, 0)] {
+    for (resource, value) in [
+        (libc::RLIMIT_AS, MAX_MEMORY),
+        (libc::RLIMIT_CPU, MAX_SECONDS),
+        (libc::RLIMIT_CORE, 0),
+    ] {
         let limit = libc::rlimit {
             rlim_cur: value,
             rlim_max: value,

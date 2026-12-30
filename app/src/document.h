@@ -45,6 +45,9 @@ class Document : public QObject {
     /** Whether text on the pages that cannot be seen is to be removed. */
     Q_PROPERTY(bool removeUnseenText READ removeUnseenText WRITE setRemoveUnseenText NOTIFY ticksChanged)
 
+    /** The text the user selected with the mouse. */
+    Q_PROPERTY(QString selectedText READ selectedText NOTIFY selectionChanged)
+
     Q_PROPERTY(bool cleaning READ isCleaning NOTIFY cleaningChanged)
     /** Why there is no clean copy. */
     Q_PROPERTY(QString cleanError READ cleanError NOTIFY cleaningChanged)
@@ -124,8 +127,16 @@ public:
     /** The item at a place on a page, or -1. */
     [[nodiscard]] Q_INVOKABLE int itemAt(int page, QPointF point) const;
 
+    /** Selects the text between two points of a page, in points from the top left. */
+    Q_INVOKABLE void select(int page, QPointF from, QPointF to);
+    Q_INVOKABLE void clearSelection();
+    /** Marks the selected text for removal, only there or wherever it occurs. */
+    Q_INVOKABLE void removeSelection(bool everywhere);
+
     /** Makes the clean copy. */
     Q_INVOKABLE void clean(bool usePictures = false);
+    /** Stops what takes long: opening, searching or cleaning. */
+    Q_INVOKABLE void cancel();
     Q_INVOKABLE void discardResult();
     /** Saves this document. For a clean copy that passed its check. */
     Q_INVOKABLE void save(const QUrl &url);
@@ -141,6 +152,9 @@ public:
     [[nodiscard]] bool hasUnseenText() const;
     [[nodiscard]] bool removeUnseenText() const;
     void setRemoveUnseenText(bool remove);
+    [[nodiscard]] QString selectedText() const;
+    /** One area for each line of the selected text. */
+    [[nodiscard]] const QJsonArray &selectedAreas() const;
     [[nodiscard]] bool isCleaning() const;
     [[nodiscard]] QString cleanError() const;
     [[nodiscard]] bool canUsePictures() const;
@@ -158,6 +172,7 @@ Q_SIGNALS:
     void itemsChanged();
     void ticksChanged();
     void marksChanged();
+    void selectionChanged();
     void cleaningChanged();
     void resultChanged();
     void checkChanged();
@@ -212,6 +227,13 @@ private:
     void addTarget(int index, const QString &section, int depth);
     void updateTicks();
     void load();
+    void startViewer();
+    /** Starts the viewer again if a page was too much for it. Others can be fine. */
+    void reviveViewer();
+    void setSelection(const QJsonValue &selection);
+    void askForSelection();
+    /** Finds a text and marks it, in all places or in those that `areas` touch. */
+    void findTerm(const QString &term, const QJsonArray &areas);
     void fail(const QString &text);
     void updateItems();
     void updateMarks();
@@ -235,6 +257,8 @@ private:
     QVariantList m_pages;
 
     bool m_scanning = false;
+    /** Whether the search came to its end, so that all hidden parts are known. */
+    bool m_scanned = false;
     QStringList m_warnings;
     QList<Target> m_targets;
     QList<Group> m_groups;
@@ -250,6 +274,14 @@ private:
 
     QList<QPointer<PageItem>> m_drawQueue;
     bool m_drawing = false;
+
+    QString m_selectedText;
+    QJsonArray m_selectedAreas;
+    /** The request to make once the engine has answered the last one. */
+    QJsonObject m_nextSelection;
+    bool m_selecting = false;
+    /** Whether the answer to come is still wanted. */
+    bool m_keepSelection = false;
 
     bool m_cleaning = false;
     QString m_cleanError;

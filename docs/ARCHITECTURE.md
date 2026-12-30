@@ -65,8 +65,11 @@ codes, so document text cannot reach a log through them. The example messages in
 `protocol/examples` are read by both the Rust and the C++ tests, which keeps the
 two implementations in step.
 
-Requests: `hello`, `open`, `page`, `find`, `scan`, `redact` and `verify`. To cancel, the parent stops the worker. Documents are passed as
-descriptors 3 (input) and 4 (output), announced by `kommissar worker --files N`.
+Requests: `hello`, `open`, `page`, `find`, `select`, `scan`, `redact` and
+`verify`. To cancel, the parent stops the worker. The application also stops it if
+an answer takes more than a minute, or 15 minutes for scanning, redacting and
+verifying; a worker cannot use more than an hour of processor time in any case.
+Documents are passed as descriptors 3 (input) and 4 (output), announced by `kommissar worker --files N`.
 
 The system-call list depends on the C library, not only on our code: a newer
 glibc needed one more call than an older one. Test on the newest distribution,
@@ -294,8 +297,8 @@ then gives it its final name. The application does the
 same, with the copy in memory instead of on disk.
 
 The redactor and verifier share `hayro`'s font handling, so a mistake there could
-hide from both. The tests therefore also read results with Poppler and MuPDF,
-run as external programs. PDFium has only been used by hand so far.
+hide from both. The tests therefore also read results with Poppler, MuPDF and
+PDFium, run as external programs.
 
 ### MuPDF comparison
 
@@ -303,6 +306,13 @@ run as external programs. PDFium has only been used by hand so far.
 with MuPDF and compares text and appearance with Kommissar's result. It calls the
 system's `mutool` program and is outside the main Cargo workspace, so MuPDF is
 never linked, bundled or a build requirement for the product.
+
+### Fuzzing
+
+`fuzz/run` feeds damaged input to the engine with libFuzzer: whole files, drawing
+instructions in an otherwise good file, and protocol messages. Besides crashes and
+hangs, it looks for results that still contain what had to go. It works with the
+stable compiler, so it uses Clang's libFuzzer directly instead of `cargo fuzz`.
 
 ## Layout
 
@@ -323,6 +333,7 @@ crates/
 app/                    C++ and QML application, builds `kommissar-gui`
 profiles/               GDPR and health profiles (TOML)
 protocol/examples/      messages shared by the Rust and C++ tests
+fuzz/                   fuzzing of the PDF code and the protocol
 ci/                     development and CI container
 tools/mupdf-compare/    test-only comparison with MuPDF (exists now)
 packaging/              Flatpak manifest, desktop and AppStream files
@@ -371,12 +382,22 @@ Declared minimum: Qt 6.8 and KDE Frameworks 6.20. CI tests Qt 6.10 and Framework
 |---|---|
 | Rust tests | `cargo test`, `proptest`, `insta` |
 | C++ and QML tests | Qt Test, Qt Quick Test, `ctest` |
-| Fuzzing | `cargo-fuzz` on every parser and on the protocol |
+| Fuzzing | libFuzzer on every parser and on the protocol (`fuzz/run`) |
 | Lints | `clippy`, `rustfmt`, `clang-tidy`, `clang-format`, `qmllint` |
 | Memory checks | AddressSanitizer and UBSan builds of the C++ code |
 | PDF compatibility | `tools/mupdf-compare`, plus Poppler and PDFium |
 | Supply chain | `cargo-deny`, REUSE licence data; `cargo-auditable` for releases |
 | One command | `check` runs every linter, analyser and test for both languages and gives one pass or fail, locally and in CI |
-| CI | GitHub Actions |
+| CI | GitHub Actions, in the three levels below |
+
+| Event | Command | What runs |
+|---|---|---|
+| Push | `check --quick` | Formatting, licences, and whether the Rust code compiles |
+| Pull request to `main` | `check --no-build --container` | All of that, every analyser for both languages, the vulnerability check, and the tests of the engine and the command line |
+| Release tag `v*`, or started by hand | `check --container` | All of that, the application's build and its tests, the MuPDF comparison on real files, and fuzzing |
+
+The tests of the Rust code compile what they test, but the application is not built
+for a pull request. So a C++ mistake that only its tests can find shows up when a
+release is made, or when `./check --container` is run by hand.
 
 Library versions are recorded in `Cargo.lock` once M0 lands, not in this document.

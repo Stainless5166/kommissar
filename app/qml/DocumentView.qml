@@ -21,6 +21,7 @@ RowLayout {
     spacing: 0
 
     onDocumentChanged: selected = -1
+    onMarkingChanged: document.clearSelection()
 
     /** Points an item out and scrolls to it. */
     function select(item: int): void {
@@ -106,10 +107,26 @@ RowLayout {
                         readonly property rect box: Qt.rect(Math.min(start.x, mouseX), Math.min(start.y, mouseY), Math.abs(mouseX - start.x), Math.abs(mouseY - start.y))
 
                         anchors.fill: parent
-                        cursorShape: view.marking ? Qt.CrossCursor : Qt.ArrowCursor
-                        preventStealing: view.marking
+                        objectName: "pageMouse"
+                        cursorShape: view.marking ? Qt.CrossCursor : Qt.IBeamCursor
+                        // Dragging marks or selects. The wheel and the bars scroll.
+                        preventStealing: true
 
-                        onPressed: event => start = Qt.point(event.x, event.y)
+                        /** Whether the mouse moved far enough to mean more than a click. */
+                        property bool dragged
+
+                        onPressed: event => {
+                            start = Qt.point(event.x, event.y);
+                            dragged = false;
+                            view.document.clearSelection();
+                        }
+                        onPositionChanged: event => {
+                            dragged = dragged || Math.hypot(event.x - start.x, event.y - start.y) >= Application.styleHints.startDragDistance;
+                            if (dragged && !view.marking) {
+                                const s = sheet.pointSize;
+                                view.document.select(pageItem.page, Qt.point(start.x / s, start.y / s), Qt.point(event.x / s, event.y / s));
+                            }
+                        }
                         onReleased: {
                             if (view.marking) {
                                 const s = sheet.pointSize;
@@ -117,7 +134,7 @@ RowLayout {
                             }
                         }
                         onClicked: event => {
-                            if (!view.marking) {
+                            if (!view.marking && !dragged) {
                                 const item = view.document.itemAt(pageItem.page, Qt.point(event.x / sheet.pointSize, event.y / sheet.pointSize));
                                 view.selected = item;
                                 if (item >= 0) {
@@ -229,6 +246,43 @@ RowLayout {
                 onToggled: view.document.removeUnseenText = checked
             }
 
+            ColumnLayout {
+                objectName: "selectionMessage"
+                Layout.fillWidth: true
+                visible: view.document.selectedText !== "" && !view.isResult
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: i18nc("@info %1 the selected text", "Selected: “%1”", view.document.selectedText.replace(/\s+/g, " "))
+                    // Text from the document must not be read as markup.
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 3
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    Controls.Button {
+                        action: Kirigami.Action {
+                            icon.name: "edit-delete-remove"
+                            text: i18nc("@action:button remove the selected text", "Remove Here")
+                            shortcut: "Delete"
+                            enabled: view.document.selectedText !== "" && !view.isResult
+                            onTriggered: view.document.removeSelection(false)
+                        }
+                    }
+                    Controls.Button {
+                        action: Kirigami.Action {
+                            icon.name: "edit-select-all"
+                            text: i18nc("@action:button remove the selected text", "Remove Everywhere")
+                            shortcut: "Shift+Delete"
+                            enabled: view.document.selectedText !== "" && !view.isResult
+                            onTriggered: view.document.removeSelection(true)
+                        }
+                    }
+                }
+            }
+
             RowLayout {
                 visible: view.document.scanning || view.document.cleaning
 
@@ -237,7 +291,15 @@ RowLayout {
                     implicitWidth: implicitHeight
                 }
                 Controls.Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                     text: view.document.cleaning ? i18nc("@info:status", "Creating the clean copy…") : i18nc("@info:status", "Searching the document…")
+                }
+                Controls.ToolButton {
+                    objectName: "cancelButton"
+                    icon.name: "dialog-cancel"
+                    text: i18nc("@action:button", "Cancel")
+                    onClicked: view.document.cancel()
                 }
             }
         }

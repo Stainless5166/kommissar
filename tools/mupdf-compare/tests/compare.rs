@@ -103,7 +103,7 @@ fn rejects_lost_text() {
     assert!(
         found
             .iter()
-            .any(|f| f.contains("text lost: Monday Seen on")),
+            .any(|f| f.contains("text lost or moved: \"SeenonMonday\"")),
         "{found:?}"
     );
 }
@@ -111,7 +111,10 @@ fn rejects_lost_text() {
 #[test]
 fn rejects_moved_text() {
     let moved = REDACTED.replace("20 60 Td", "26 60 Td");
-    assert_only(&failures("moved", &[ORIGINAL], &[&moved]), "pixels differ");
+    let found = failures("moved", &[ORIGINAL], &[&moved]);
+    for expected in ["lost or moved", "was not there", "pixels differ"] {
+        assert!(found.iter().any(|f| f.contains(expected)), "{found:?}");
+    }
 }
 
 #[test]
@@ -126,4 +129,31 @@ fn rejects_a_missing_page() {
 fn reports_an_error_when_the_term_is_not_in_the_original() {
     let file = pdf("absent.pdf", &[REDACTED]);
     assert!(mupdf_compare::compare(&file, &file, &["Zebedee Quill".into()]).is_err());
+}
+
+#[test]
+fn the_original_decides_and_not_mupdfs_redaction() {
+    // Characters this close reach into the area of a match, and MuPDF takes
+    // them away with it.
+    let tight = "BT /F 12 Tf -1 Tc 20 100 Td (OOZebedee QuillOO) Tj ET";
+    let original = pdf("tight-original.pdf", &[tight]);
+    let compare = |candidate: &str| {
+        let candidate = pdf("tight-candidate.pdf", &[candidate]);
+        mupdf_compare::compare(&original, &candidate, &["Zebedee Quill".into()]).unwrap()
+    };
+    // The widths in Helvetica are 9.336 for an O and 74.7 for the name, each less
+    // 1 per character.
+    let kept = "BT /F 12 Tf -1 Tc 20 100 Td (OO) Tj 78.372 0 Td (OO) Tj ET";
+    let report = compare(kept);
+    assert_eq!(report.failures, [""; 0]);
+    assert!(
+        report.notes.iter().any(|n| n.contains("next to terms")),
+        "{report:?}"
+    );
+    // The same loss is a failure in the candidate.
+    let report = compare("BT /F 12 Tf -1 Tc 20 100 Td (OO) Tj ET");
+    assert!(
+        report.failures[0].contains("text lost or moved: \"OO\""),
+        "{report:?}"
+    );
 }

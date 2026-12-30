@@ -62,8 +62,17 @@ text in pictures yet. The application has the same under *Settings*.
 ./check --container
 ```
 
-This runs every test, linter and analyser for both languages in the same
-container as CI, and needs only Podman or Docker. Without `--container` it uses
-the tools installed on your machine.
+This builds the application and runs every test, linter and analyser for both
+languages in the same container as CI, and needs only Podman or Docker. Without
+`--container` it uses the tools installed on your machine; `KOMMISSAR_CORPUS` then
+names a folder with PDF files for the MuPDF comparison.
+
+Two shorter versions are what CI runs for a push and for a pull request. Only a
+release builds and tests the application there, so run the full check after changing it.
+
+```
+./check --quick
+./check --no-build --container
+```
 
 Licensed under GPL-3.0.

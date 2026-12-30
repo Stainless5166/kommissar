@@ -45,7 +45,6 @@ WorkerClient::WorkerClient(QObject *parent)
     : QObject(parent)
 {
     m_timeout.setSingleShot(true);
-    m_timeout.setInterval(5000);
 
     // The engine needs nothing from the environment.
     m_process.setProcessEnvironment(QProcessEnvironment());
@@ -64,7 +63,8 @@ WorkerClient::WorkerClient(QObject *parent)
         fail(i18nc("@info", "The engine stopped unexpectedly."));
     });
     connect(&m_timeout, &QTimer::timeout, this, [this] {
-        fail(i18nc("@info", "The engine did not answer in time."));
+        fail(m_state == State::Starting ? i18nc("@info", "The engine did not answer in time.")
+                                        : i18nc("@info", "This took too long, so it was stopped."));
     });
 }
 
@@ -100,7 +100,7 @@ void WorkerClient::run(const QString &program, const QList<MemoryFile::Pointer> 
     m_errorText.clear();
     m_state = State::Starting;
     Q_EMIT stateChanged();
-    m_timeout.start();
+    m_timeout.start(m_startLimit);
 
     if (files.contains(nullptr)) {
         fail(i18nc("@info", "There is not enough memory for the document."));
@@ -151,6 +151,10 @@ void WorkerClient::request(const QString &method, const QJsonObject &parameters,
     }
     if (m_state == State::Ready) {
         send(message);
+        // Requests are answered one after another, so an earlier one still counts.
+        if (m_replies.size() == 1) {
+            waitForAnswer();
+        }
     } else {
         m_waiting.append(message);
     }
@@ -159,6 +163,15 @@ void WorkerClient::request(const QString &method, const QJsonObject &parameters,
 void WorkerClient::send(const QJsonObject &message)
 {
     m_process.write(frame(QJsonDocument(message).toJson(QJsonDocument::Compact)));
+}
+
+void WorkerClient::waitForAnswer()
+{
+    if (m_replies.isEmpty() || m_answerLimit == 0) {
+        m_timeout.stop();
+    } else {
+        m_timeout.start(m_answerLimit);
+    }
 }
 
 WorkerClient::State WorkerClient::state() const
@@ -183,7 +196,12 @@ QString WorkerClient::errorText() const
 
 void WorkerClient::setTimeout(int milliseconds)
 {
-    m_timeout.setInterval(milliseconds);
+    m_startLimit = milliseconds;
+}
+
+void WorkerClient::setAnswerLimit(int milliseconds)
+{
+    m_answerLimit = milliseconds;
 }
 
 void WorkerClient::readMessages()
@@ -206,6 +224,7 @@ void WorkerClient::handle(const QByteArray &message)
             fail(i18nc("@info", "The engine sent an answer that could not be understood."));
             return;
         }
+        waitForAnswer();
         reply({.result = answer["result"_L1], .error = answer["error"_L1]});
         return;
     }
@@ -221,7 +240,6 @@ void WorkerClient::handle(const QByteArray &message)
         fail(i18nc("@info", "The engine sent an answer that could not be understood."));
         return;
     }
-    m_timeout.stop();
     m_version = result["version"_L1].toString();
     const QJsonArray sandbox = result["sandbox"_L1].toArray();
     for (const auto &layer : sandbox) {
@@ -232,6 +250,7 @@ void WorkerClient::handle(const QByteArray &message)
     for (const QJsonObject &request : waiting) {
         send(request);
     }
+    waitForAnswer();
     Q_EMIT stateChanged();
 }
 

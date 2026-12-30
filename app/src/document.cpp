@@ -19,6 +19,10 @@ namespace {
 constexpr int LargestSide = 6100;
 constexpr qint64 BytesPerPixel = 4;
 
+/** What the user waits for, and what runs next to it and can be cancelled. */
+constexpr int ShortLimit = 60 * 1000;
+constexpr int LongLimit = 15 * 60 * 1000;
+
 QRectF rectangle(const QJsonValue &area)
 {
     const QPointF topLeft(area["x0"_L1].toDouble(), area["y0"_L1].toDouble());
@@ -64,6 +68,9 @@ bool copyAll(QFile &from, QIODevice &to)
 Document::Document(QObject *parent)
     : QObject(parent)
 {
+    m_viewer.setAnswerLimit(ShortLimit);
+    m_scanner.setAnswerLimit(LongLimit);
+    m_cleaner.setAnswerLimit(LongLimit);
 }
 
 void Document::open(const QUrl &url)
@@ -98,6 +105,7 @@ void Document::close()
     m_errorText.clear();
     m_pages.clear();
     m_scanning = false;
+    m_scanned = false;
     m_warnings.clear();
     m_targets.clear();
     m_groups.clear();
@@ -106,6 +114,8 @@ void Document::close()
     m_removeUnseenText = true;
     m_drawQueue.clear();
     m_drawing = false;
+    m_selecting = false;
+    clearSelection();
     m_cleaning = false;
     m_cleanError.clear();
     m_canUsePictures = false;
@@ -122,8 +132,7 @@ void Document::load()
     Q_EMIT stateChanged();
     Q_EMIT scanningChanged();
 
-    m_pixels = MemoryFile::create();
-    m_viewer.start({MemoryFile::reopen(m_file), m_pixels ? MemoryFile::reopen(m_pixels) : nullptr});
+    startViewer();
     m_viewer.request(u"open"_s, {}, [this](const WorkerClient::Answer &answer) {
         if (!answer.result.isArray()) {
             fail(m_viewer.state() == WorkerClient::State::Failed ? m_viewer.errorText() : Texts::error(answer.error));
@@ -139,13 +148,29 @@ void Document::load()
     m_scanner.request(u"scan"_s, {{u"kinds"_s, kinds}}, [this](const WorkerClient::Answer &answer) {
         m_scanning = false;
         if (answer.result.isObject()) {
+            m_scanned = true;
             readScan(answer.result.toObject());
         } else {
-            m_warnings = {i18nc("@info", "The search failed, so nothing is marked. %1", Texts::error(answer.error))};
+            const QString reason =
+                m_scanner.state() == WorkerClient::State::Failed ? m_scanner.errorText() : Texts::error(answer.error);
+            m_warnings = {i18nc("@info", "The search failed, so nothing is marked. %1", reason)};
         }
         m_scanner.stop();
         Q_EMIT scanningChanged();
     });
+}
+
+void Document::startViewer()
+{
+    m_pixels = MemoryFile::create();
+    m_viewer.start({MemoryFile::reopen(m_file), m_pixels ? MemoryFile::reopen(m_pixels) : nullptr});
+}
+
+void Document::reviveViewer()
+{
+    if (m_state == State::Ready && m_viewer.state() == WorkerClient::State::Failed) {
+        startViewer();
+    }
 }
 
 void Document::fail(const QString &text)
@@ -586,18 +611,53 @@ void Document::addTerm(const QString &text)
     if (term.isEmpty() || known || m_state != State::Ready) {
         return;
     }
-    m_viewer.request(u"find"_s, {{u"text"_s, term}}, [this, term](const WorkerClient::Answer &answer) {
+    findTerm(term, {});
+}
+
+void Document::findTerm(const QString &term, const QJsonArray &areas)
+{
+    const auto isWanted = [areas](const QJsonArray &place) {
+        return areas.isEmpty() || std::ranges::any_of(place, [&areas](const QJsonValue &part) {
+                   return std::ranges::any_of(areas, [&part](const QJsonValue &area) {
+                       return area["page"_L1] == part["page"_L1] && rectangle(area).contains(rectangle(part).center());
+                   });
+               });
+    };
+    m_viewer.request(u"find"_s, {{u"text"_s, term}}, [this, term, areas, isWanted](const WorkerClient::Answer &answer) {
+        reviveViewer();
+        const QJsonArray places = answer.result["places"_L1].toArray();
+        const bool found = std::ranges::any_of(places, [&isWanted](const QJsonValue &place) {
+            return isWanted(place.toArray());
+        });
+        if (!areas.isEmpty() && !found) {
+            // Signs without letters, or ones that nobody can read.
+            for (const QJsonValue area : areas) {
+                m_boxes.append(area);
+            }
+            updateItems();
+            return;
+        }
         if (!answer.result.isObject()) {
             Q_EMIT notice(Texts::error(answer.error));
+            return;
+        }
+        const auto known = std::ranges::find_if(m_targets, [&term](const Target &target) {
+            return target.typed && target.text == term;
+        });
+        if (known != m_targets.end()) {
+            for (int i = 0; i < known->places.size(); ++i) {
+                known->ticked[i] = known->ticked.at(i) || isWanted(known->places.at(i));
+            }
+            updateItems();
             return;
         }
         Target target;
         target.text = term;
         target.typed = true;
-        for (const QJsonValue place : answer.result["places"_L1].toArray()) {
+        for (const QJsonValue place : places) {
             target.places.append(place.toArray());
+            target.ticked.append(isWanted(place.toArray()));
         }
-        target.ticked.fill(true, target.places.size());
         m_targets.append(target);
         updateItems();
     });
@@ -651,6 +711,78 @@ int Document::itemAt(int page, QPointF point) const
     return mark == m_marks.cend() ? -1 : mark->item;
 }
 
+void Document::select(int page, QPointF from, QPointF to)
+{
+    const auto point = [](QPointF p) {
+        return QJsonObject{{u"x"_s, p.x()}, {u"y"_s, p.y()}};
+    };
+    m_nextSelection = {{u"page"_s, page}, {u"from"_s, point(from)}, {u"to"_s, point(to)}};
+    m_keepSelection = true;
+    askForSelection();
+}
+
+void Document::askForSelection()
+{
+    // One at a time, because the mouse moves faster than any engine.
+    if (m_selecting || m_nextSelection.isEmpty() || m_state != State::Ready) {
+        return;
+    }
+    m_selecting = true;
+    m_viewer.request(u"select"_s, std::exchange(m_nextSelection, {}), [this](const WorkerClient::Answer &answer) {
+        m_selecting = false;
+        if (m_keepSelection) {
+            setSelection(answer.result);
+        }
+        reviveViewer();
+        askForSelection();
+    });
+}
+
+void Document::setSelection(const QJsonValue &selection)
+{
+    m_selectedText = selection["text"_L1].toString();
+    m_selectedAreas = selection["areas"_L1].toArray();
+    Q_EMIT selectionChanged();
+}
+
+void Document::clearSelection()
+{
+    m_nextSelection = {};
+    m_keepSelection = false;
+    setSelection(QJsonValue::Undefined);
+}
+
+void Document::removeSelection(bool everywhere)
+{
+    const QString text = m_selectedText;
+    const QJsonArray areas = m_selectedAreas;
+    clearSelection();
+    if (!text.isEmpty() && !areas.isEmpty()) {
+        findTerm(text, everywhere ? QJsonArray() : areas);
+    }
+}
+
+void Document::cancel()
+{
+    if (m_state == State::Loading) {
+        close();
+        return;
+    }
+    if (m_scanning) {
+        m_scanner.stop();
+        m_scanning = false;
+        m_warnings = {i18nc("@info",
+                            "The search was cancelled, so nothing is marked and hidden parts are not listed. Text you "
+                            "cannot see is removed anyway.")};
+        Q_EMIT scanningChanged();
+    }
+    if (m_cleaning) {
+        m_cleaner.stop();
+        m_cleaning = false;
+        Q_EMIT cleaningChanged();
+    }
+}
+
 QJsonObject Document::job(bool usePictures) const
 {
     QJsonArray terms;
@@ -677,7 +809,7 @@ QJsonObject Document::job(bool usePictures) const
             {u"found"_s, found},
             {u"keep"_s, keep},
             {u"areas"_s, m_boxes},
-            {u"hidden_text"_s, m_removeUnseenText && hasUnseenText()},
+            {u"hidden_text"_s, m_removeUnseenText && (hasUnseenText() || !m_scanned)},
             {u"flatten"_s, usePictures}};
 }
 
@@ -728,7 +860,8 @@ void Document::finishCleaning(const MemoryFile::Pointer &copy, const QJsonObject
         m_result = result;
         Q_EMIT resultChanged();
     } else {
-        m_cleanError = Texts::error(answer.error);
+        const bool failed = m_cleaner.state() == WorkerClient::State::Failed;
+        m_cleanError = failed ? m_cleaner.errorText() : Texts::error(answer.error);
         m_canUsePictures = answer.error["refused"_L1]["kind"_L1].toString() == "page"_L1;
     }
     Q_EMIT cleaningChanged();
@@ -784,6 +917,7 @@ void Document::drawNext()
         m_viewer.request(u"page"_s, wanted, [this, item](const WorkerClient::Answer &answer) {
             m_drawing = false;
             showPage(item, answer);
+            reviveViewer();
             drawNext();
         });
         return;
@@ -859,6 +993,16 @@ bool Document::hasUnseenText() const
 bool Document::removeUnseenText() const
 {
     return m_removeUnseenText;
+}
+
+QString Document::selectedText() const
+{
+    return m_selectedText;
+}
+
+const QJsonArray &Document::selectedAreas() const
+{
+    return m_selectedAreas;
 }
 
 bool Document::isCleaning() const

@@ -170,6 +170,13 @@ Kirigami.ApplicationWindow {
             anchors.centerIn: parent
             visible: root.document.state === Document.Loading || (root.document.state === Document.Empty && root.worker.state === WorkerClient.Starting)
             text: root.document.state === Document.Loading ? i18nc("@info:status", "Opening the document…") : i18nc("@info:status", "Starting the engine…")
+            helpfulAction: Kirigami.Action {
+                icon.name: "dialog-cancel"
+                text: i18nc("@action:button", "Cancel")
+                enabled: root.document.state === Document.Loading
+                visible: enabled
+                onTriggered: root.document.cancel()
+            }
         }
 
         Kirigami.PlaceholderMessage {

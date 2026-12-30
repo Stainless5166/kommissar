@@ -236,6 +236,71 @@ private Q_SLOTS:
         QCOMPARE(result->items().at(1).toMap()[u"details"_s], u"Found 2 times · page 1"_s);
     }
 
+    void removesWhatWasSelected()
+    {
+        Document document;
+        openLetter(document);
+        // "Zebedee Quill" is there twice: in the greeting and where it is signed.
+        document.addTerm(u"Zebedee Quill"_s);
+        QTRY_COMPARE(document.items().constFirst().toMap()[u"title"_s], u"Zebedee Quill"_s);
+        const auto &marks = document.marks();
+        const auto mark = std::ranges::find(marks, 0, &Document::Mark::item);
+        QVERIFY(mark != marks.cend());
+        const QRectF name = mark->area;
+        document.removeItem(0);
+
+        const QPointF start(name.left() + 1, name.center().y());
+        const QPointF end(name.right() - 1, name.center().y());
+        // Only the last of many counts.
+        for (const double x : {60.0, 90.0, 100.0}) {
+            document.select(1, start, {x, start.y()});
+        }
+        document.select(1, end, start);
+        QTRY_COMPARE(document.selectedText(), u"Zebedee Quill"_s);
+        QCOMPARE(document.selectedAreas().size(), 1);
+
+        document.removeSelection(false);
+        QCOMPARE(document.selectedText(), QString());
+        QTRY_COMPARE(document.items().constFirst().toMap()[u"title"_s], u"Zebedee Quill"_s);
+        QCOMPARE(document.ticks().constFirst(), Qt::PartiallyChecked);
+
+        document.select(1, start, end);
+        QTRY_VERIFY(!document.selectedText().isEmpty());
+        document.removeSelection(true);
+        QTRY_COMPARE(document.ticks().constFirst(), Qt::Checked);
+        QCOMPARE(document.items().at(1).toMap()[u"section"_s], u"Personal data"_s);
+
+        // A click clears the selection, even if the engine still works on it.
+        document.select(1, start, end);
+        document.clearSelection();
+        QTest::qWait(200);
+        QCOMPARE(document.selectedText(), QString());
+    }
+
+    void canBeCancelled()
+    {
+        Document document;
+        const QUrl url = QUrl::fromLocalFile(TestPdf::write(m_folder, TestPdf::letter()));
+        document.open(url);
+        QCOMPARE(document.state(), Document::State::Loading);
+        document.cancel();
+        QCOMPARE(document.state(), Document::State::Empty);
+
+        openLetter(document);
+        document.addTerm(u"Zebedee"_s);
+        QTRY_VERIFY(hasItem(document, u"Marked by you"_s, u"Zebedee"_s));
+        document.clean();
+        QVERIFY(document.isCleaning());
+        document.cancel();
+        QVERIFY(!document.isCleaning());
+        QTest::qWait(300);
+        QVERIFY(!document.result());
+        QCOMPARE(document.cleanError(), QString());
+        // Nothing is lost, and it can be started again.
+        document.clean();
+        QTRY_VERIFY(document.result());
+    }
+
     void explainsWhatItCannotOpen()
     {
         Document document;

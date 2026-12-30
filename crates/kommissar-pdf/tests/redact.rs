@@ -1,6 +1,7 @@
 //! Redacts awkward documents and reads the results with other programs.
 //!
-//! Needs `pdftotext`, `pdftoppm` and `mutool`.
+//! Needs `pdftotext`, `pdftoppm`, `mutool` and, for PDFium, `python3` with the
+//! module `pypdfium2`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -8,7 +9,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kommissar_model::{Area, Dropped, HiddenKind, Job, Obstacle, Refusal, Report, Target};
+use kommissar_model::{
+    Area, Dropped, HiddenKind, Job, Obstacle, Position, Refusal, Report, Selection, Target,
+};
 use kommissar_pdf::{Viewer, contents, redact, verify};
 use kommissar_testdocs::{FIRST_NAME, PDF_MARKERS, Pdf, hostile_pdf, marker};
 
@@ -95,12 +98,17 @@ fn save(bytes: &[u8]) -> String {
     path.to_str().unwrap().into()
 }
 
-/// The text two other programs see, without spaces.
-fn text(bytes: &[u8]) -> [String; 2] {
+const PDFIUM: &str = "import sys, pypdfium2
+for page in pypdfium2.PdfDocument(sys.argv[1]):
+    sys.stdout.buffer.write(page.get_textpage().get_text_range().encode())";
+
+/// The text three other programs see, without spaces: Poppler, `MuPDF` and `PDFium`.
+fn text(bytes: &[u8]) -> [String; 3] {
     let path = save(bytes);
     [
         run("pdftotext", &["-raw", &path, "-"]),
         run("mutool", &["draw", "-q", "-F", "txt", &path]),
+        run("python3", &["-c", PDFIUM, &path]),
     ]
     .map(|t| String::from_utf8_lossy(&t).split_whitespace().collect())
 }
@@ -258,7 +266,7 @@ fn one_use_of_shared_content_can_change_alone() {
     }
     let (output, report) = clean(&input, &terms(&[NAME]));
     assert_eq!(report.term_matches, [2]);
-    assert_eq!(text(&output), ["", ""]);
+    assert_eq!(text(&output), ["", "", ""]);
 }
 
 #[test]
@@ -350,7 +358,7 @@ fn refuses_what_it_cannot_rewrite_and_flattens_on_request() {
     job.flatten = true;
     let (output, report) = clean(&input, &job);
     assert_eq!((report.flattened, report.term_matches), (vec![1], vec![1]));
-    assert_eq!(text(&output), ["", ""]);
+    assert_eq!(text(&output), ["", "", ""]);
     let picture = Picture::of(&output);
     assert_eq!((picture.width, picture.at(40, 77)), (200, 0));
 }
@@ -411,7 +419,7 @@ fn what_removal_brings_together_is_removed_too() {
         &[],
     );
     let (output, _) = clean(&input, &terms(&["a@b.org", "Ann Smith"]));
-    assert_eq!(text(&output), [",andAnnie", ",andAnnie"]);
+    assert_eq!(text(&output), [",andAnnie"; 3]);
 }
 
 #[test]
@@ -615,6 +623,60 @@ fn the_viewer_draws_and_finds() {
     );
 }
 
+#[test]
+fn text_can_be_selected_with_two_points() {
+    let content = "BT /H 10 Tf 20 70 Td (Dear Ann Quill,) Tj 0 -20 Td (we wrote to you.) Tj ET \
+                   BT /H 10 Tf 0 1 -1 0 180 20 Tm (turned) Tj ET";
+    let viewer = Viewer::new(&page(content, "", &[])).unwrap();
+    let ann = viewer.find("Ann").unwrap().places[0][0];
+    let wrote = viewer.find("wrote").unwrap().places[0][0];
+    let select = |from: (f64, f64), to: (f64, f64)| {
+        let [from, to] = [from, to].map(|(x, y)| Position { x, y });
+        viewer.select(1, from, to).unwrap()
+    };
+    // Exactly one word, in both directions.
+    let (start, end) = ((ann.x0 + 0.5, ann.y0 + 2.0), (ann.x1 - 0.5, ann.y1 - 2.0));
+    for selected in [select(start, end), select(end, start)] {
+        assert_eq!(selected.text, "Ann");
+        assert_eq!(selected.areas, [ann]);
+    }
+    // Over a line break.
+    let over = select(start, (wrote.x1 - 0.5, wrote.y1 - 2.0));
+    assert_eq!(over.text, "Ann Quill,\nwe wrote");
+    assert_eq!(over.areas.len(), 2);
+    // What is selected can be found, so it can be removed.
+    assert_eq!(viewer.find(&over.text).unwrap().places, [over.areas]);
+    // Beside a line, that line is meant.
+    assert_eq!(select((0.0, 30.0), (150.0, 30.0)).text, "Dear Ann Quill,");
+    assert_eq!(select((176.0, 81.0), (176.0, 40.0)).text, "turned");
+    assert_eq!(select(start, start), Selection::default());
+
+    let nowhere = Position { x: 0.0, y: 0.0 };
+    assert_eq!(viewer.select(2, nowhere, nowhere), Err(Refusal::BadJob));
+    assert_eq!(viewer.select(0, nowhere, nowhere), Err(Refusal::BadJob));
+    let empty = Viewer::new(&page("", "", &[])).unwrap();
+    let selected = empty.select(1, nowhere, Position { x: 9.0, y: 9.0 });
+    assert_eq!(selected, Ok(Selection::default()));
+}
+
+#[test]
+fn thumbnails_of_pages_are_left_out() {
+    let thumbnail = (
+        "/Width 4/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8",
+        "THUMBNAIL_PIXELS",
+    );
+    let input = page_with(
+        "/Thumb 10 0 R",
+        "BT /H 12 Tf 10 50 Td (Ann) Tj ET",
+        "",
+        &[thumbnail],
+    );
+    let (output, _) = clean(&input, &terms(&["Ann"]));
+    let has = |bytes: &[u8], text: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+    assert!(has(&input, b"THUMBNAIL_PIXELS"));
+    assert!(!has(&output, b"THUMBNAIL_PIXELS") && !has(&output, b"/Thumb"));
+}
+
 /// These people share their names with parts of nearly every PDF.
 #[test]
 fn names_that_are_also_pdf_words_can_be_removed() {
@@ -626,7 +688,7 @@ fn names_that_are_also_pdf_words_can_be_removed() {
     let mut input = page(content, "/ExtGState<</G 10 0 R>>", &[("<</CA 1>>", "")]);
     let (output, report) = clean(&input, &job);
     assert_eq!(report.term_matches[0], 1);
-    assert_eq!(text(&output), ["washere", "washere"]);
+    assert_eq!(text(&output), ["washere"; 3]);
 
     // The same words are still found where they do not belong.
     let find = "/BaseFont/Helvetica";

@@ -23,11 +23,12 @@ mod normalize;
 mod passages;
 mod verify;
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use kommissar_model::{
-    Contents, Job, Leftovers, NotChecked, Obstacle, Occurrences, PageSize, Refusal, Rendered,
-    Report, Target,
+    Contents, Job, Leftovers, NotChecked, Obstacle, Occurrences, PageSize, Position, Refusal,
+    Rendered, Report, Selection, Target,
 };
 
 use analyse::{Glyph, PageView};
@@ -176,7 +177,12 @@ pub fn contents(input: &[u8]) -> Result<Contents> {
 }
 
 /// A document that is open for display.
-pub struct Viewer(analyse::Reader);
+pub struct Viewer {
+    reader: analyse::Reader,
+    /// The characters of the last page with a selection, by its index. A
+    /// selection follows the mouse, so the same page is needed many times.
+    last: RefCell<Option<(usize, Vec<Glyph>)>>,
+}
 
 impl Viewer {
     /// Opens a document.
@@ -184,13 +190,16 @@ impl Viewer {
     /// # Errors
     /// Returns why the document could not be read.
     pub fn new(input: &[u8]) -> Result<Self> {
-        analyse::Reader::new(input).map(Self)
+        Ok(Self {
+            reader: analyse::Reader::new(input)?,
+            last: RefCell::new(None),
+        })
     }
 
     /// The size of every page.
     #[must_use]
     pub fn sizes(&self) -> Vec<PageSize> {
-        let pages = self.0.pdf.pages().iter();
+        let pages = self.reader.pdf.pages().iter();
         let sizes = pages.map(|p| p.render_dimensions());
         let size = |(width, height): (f32, f32)| PageSize {
             width: width.into(),
@@ -209,8 +218,8 @@ impl Viewer {
             return Err(Refusal::BadJob);
         }
         let mut found = Occurrences::default();
-        for index in 0..self.0.page_count() {
-            let glyphs = self.0.page(index, &HashSet::new()).glyphs;
+        for index in 0..self.reader.page_count() {
+            let glyphs = self.reader.page(index, &HashSet::new()).glyphs;
             let page = number(index + 1);
             for occurrence in terms.occurrences_of_first(page, &glyphs) {
                 let passage = passages::passage(page, &glyphs, &occurrence);
@@ -220,12 +229,29 @@ impl Viewer {
         Ok(found)
     }
 
+    /// The text between two points of a page. Page numbers start at 1.
+    ///
+    /// # Errors
+    /// Fails if there is no such page.
+    pub fn select(&self, page: u32, from: Position, to: Position) -> Result<Selection> {
+        let index = (page as usize).wrapping_sub(1);
+        if index >= self.reader.page_count() {
+            return Err(Refusal::BadJob);
+        }
+        let mut last = self.last.borrow_mut();
+        if last.as_ref().is_none_or(|(of, _)| *of != index) {
+            *last = Some((index, self.reader.page(index, &HashSet::new()).glyphs));
+        }
+        let glyphs = last.as_ref().map_or(&[][..], |(_, glyphs)| glyphs);
+        Ok(passages::between(page, glyphs, from, to))
+    }
+
     /// Draws a page, `width` pixels wide, on white. Page numbers start at 1.
     ///
     /// # Errors
     /// Fails if there is no such page, or it has no usable size.
     pub fn render(&self, page: u32, width: u32) -> Result<(Rendered, Vec<u8>)> {
-        flatten::render(&self.0, page, width)
+        flatten::render(&self.reader, page, width)
     }
 }
 
