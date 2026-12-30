@@ -85,6 +85,7 @@ pub(crate) struct Raster {
 pub(crate) struct PageView {
     pub glyphs: Vec<Glyph>,
     pub images: usize,
+    pub has_shapes: bool,
     /// From PDF page coordinates to the page as displayed.
     pub to_display: Affine,
     pub rasters: HashMap<usize, Raster>,
@@ -172,7 +173,10 @@ impl Recorder<'_> {
 }
 
 impl Device<'_> for Recorder<'_> {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn draw_path(&mut self, path: &BezPath, _: DrawProps<'_>, _: &DrawMode) {
+        // More than a rectangle or a line, so it could be the shape of a letter.
+        self.view.has_shapes |= path.elements().len() > 6;
+    }
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(
         &mut self,

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use hayro_interpret::kurbo::{Affine, Point, Rect};
-use kommissar_model::{Dropped, Obstacle, Refusal};
+use kommissar_model::{Dropped, Hint, Obstacle, Origin, Refusal};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
 
@@ -239,6 +239,48 @@ impl Source {
         note(has(b"StructTreeRoot"), Dropped::Structure);
         note(self.has_layers(), Dropped::Layers);
         found
+    }
+
+    /// Collects text from outside the pages that says who or what the document
+    /// is about.
+    pub fn hints(&self) -> Vec<Hint> {
+        let mut hints = Vec::new();
+        let mut add = |origin, label: Option<&Object>, text: Option<&Object>| {
+            let read = |object: &Object| lopdf::decode_text_string(object).ok();
+            let text = text.and_then(read).unwrap_or_default();
+            if !text.trim().is_empty() {
+                hints.push(Hint {
+                    origin,
+                    label: label.and_then(read).unwrap_or_default(),
+                    text,
+                });
+            }
+        };
+        for (key, value) in self.dict(&self.doc.trailer, b"Info").into_iter().flatten() {
+            let label = Object::string_literal(key.clone());
+            add(Origin::Metadata, Some(&label), Some(self.follow(value)));
+        }
+        for page in &self.pages {
+            let page = self.doc.get_dictionary(*page).ok();
+            let list = page.and_then(|p| self.entry(p, b"Annots")?.as_array().ok());
+            for annotation in list.into_iter().flatten() {
+                let Object::Dictionary(annotation) = self.follow(annotation) else {
+                    continue;
+                };
+                let entry = |key: &[u8]| self.entry(annotation, key);
+                if is_name(annotation, b"Subtype", b"Widget") {
+                    // Several widgets can belong to one field.
+                    let parent = self.dict(annotation, b"Parent");
+                    let either = |key| entry(key).or_else(|| self.entry(parent?, key));
+                    add(Origin::FormField, either(b"T"), either(b"V"));
+                } else {
+                    let label = |text: &str| Object::string_literal(text);
+                    add(Origin::Annotation, Some(&label("Author")), entry(b"T"));
+                    add(Origin::Annotation, Some(&label("Text")), entry(b"Contents"));
+                }
+            }
+        }
+        hints
     }
 
     pub fn page(&self, index: usize) -> PageResult<Tree> {

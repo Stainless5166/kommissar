@@ -1,0 +1,16 @@
+[package]
+name = "kommissar-detect"
+description = "Finds personal data in plain text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kommissar-model.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

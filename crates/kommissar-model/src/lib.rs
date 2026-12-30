@@ -1,6 +1,20 @@
 //! What callers ask the engine to do, and what it answers.
 //!
-//! None of the answers contain text from a document.
+//! The way of a document through these types:
+//!
+//! 1. A format crate turns it into [`Contents`]: text, hints from outside the
+//!    pages, and which pages need the slow stages.
+//! 2. Detectors search the text, and [`Passage::locate`] maps what they find
+//!    back to the page. The result is a [`Scan`] with [`Finding`]s.
+//! 3. The user accepts findings, whose texts become [`Job::found`], and adds
+//!    terms and areas by hand.
+//! 4. The format crate carries out the [`Job`] and returns a [`Report`].
+//! 5. Two [`Reviews`] of the finished file decide whether it is cleared.
+//!
+//! Only a [`Scan`] contains text from the document, because the user has to see
+//! it. It must never be logged.
+
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +25,11 @@ pub struct Job {
     /// line breaks are ignored, and parts of longer words match too.
     #[serde(default)]
     pub terms: Vec<String>,
+    /// Texts of accepted findings. Removed in the same way as terms, but the
+    /// job is refused if one of them is not there: the scan was then of a
+    /// different document, or read it differently.
+    #[serde(default)]
+    pub found: Vec<String>,
     /// Areas to erase.
     #[serde(default)]
     pub areas: Vec<Area>,
@@ -18,6 +37,13 @@ pub struct Job {
     /// of refusing the document.
     #[serde(default)]
     pub flatten: bool,
+}
+
+impl Job {
+    /// Every text to remove: the terms, then the accepted findings.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.terms.iter().chain(&self.found).map(String::as_str)
+    }
 }
 
 /// A rectangle on a page as it is displayed: in points, from the top left.
@@ -42,6 +68,8 @@ pub struct Report {
     pub pages: u32,
     /// Matches removed for each term, in the order the terms were given.
     pub term_matches: Vec<u32>,
+    /// The same for the accepted findings. Never zero.
+    pub found_matches: Vec<u32>,
     /// Characters removed.
     pub characters: u32,
     /// Images that had pixels erased.
@@ -100,6 +128,8 @@ pub enum Refusal {
     Encrypted,
     /// The file is too large or too complex.
     TooLarge,
+    /// An accepted finding is not in the document.
+    FindingMissing,
     /// The job names a page that does not exist, or nothing to remove.
     BadJob,
     /// A page uses something that cannot be rewritten safely.
@@ -135,7 +165,7 @@ pub enum Obstacle {
 
 /// What a search of a finished document found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Findings {
+pub struct Leftovers {
     /// Pages on which a term can be read.
     pub pages_with_terms: Vec<u32>,
     /// Whether a term is in the file outside the page text.
@@ -149,13 +179,247 @@ pub struct Findings {
     pub not_checked: NotChecked,
 }
 
-impl Findings {
-    /// Whether nothing was found. [`Findings::not_checked`] still applies.
+impl Leftovers {
+    /// Whether nothing was found. [`Leftovers::not_checked`] still applies.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.pages_with_terms.is_empty()
             && !self.terms_in_hidden_data
             && self.pages_with_text_in_areas.is_empty()
             && !self.has_hidden_parts
+    }
+}
+
+/// A stretch of text in reading order, with the place of every character.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Passage {
+    /// The text. Gaps between words are spaces, and lines end with a newline.
+    pub text: String,
+    /// Where each visible character is, in the order of the text.
+    pub marks: Vec<Mark>,
+}
+
+/// The place of one character of a [`Passage`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// First byte in the text.
+    pub start: usize,
+    /// Number of the line within the passage.
+    pub line: u32,
+    /// Where the character is drawn.
+    pub area: Area,
+}
+
+impl Passage {
+    /// The areas that a range of the text covers, one for each line.
+    #[must_use]
+    pub fn locate(&self, range: &Range<usize>) -> Vec<Area> {
+        let first = self.marks.partition_point(|m| m.start < range.start);
+        let marks = self.marks[first..]
+            .iter()
+            .take_while(|m| m.start < range.end);
+        let mut areas: Vec<(u32, Area)> = Vec::new();
+        for mark in marks {
+            match areas.last_mut() {
+                Some((line, area)) if *line == mark.line => {
+                    area.x0 = area.x0.min(mark.area.x0);
+                    area.y0 = area.y0.min(mark.area.y0);
+                    area.x1 = area.x1.max(mark.area.x1);
+                    area.y1 = area.y1.max(mark.area.y1);
+                }
+                _ => areas.push((mark.line, mark.area)),
+            }
+        }
+        areas.into_iter().map(|(_, area)| area).collect()
+    }
+}
+
+/// A kind of personal data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// An email address.
+    Email,
+    /// A telephone number.
+    Phone,
+    /// A UK National Insurance number.
+    NationalInsurance,
+    /// A number of the UK National Health Service.
+    NhsNumber,
+}
+
+impl Kind {
+    /// Every kind.
+    pub const ALL: &[Self] = &[
+        Self::Email,
+        Self::Phone,
+        Self::NationalInsurance,
+        Self::NhsNumber,
+    ];
+}
+
+/// Everything a format crate can say about a document without interpreting it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contents {
+    /// The text, one passage for each page.
+    pub passages: Vec<Passage>,
+    /// What to do with each page.
+    pub pages: Vec<Triage>,
+    /// Text from outside the pages.
+    pub hints: Vec<Hint>,
+    /// What could not be inspected.
+    pub not_checked: NotChecked,
+}
+
+/// Which of the slow stages a page needs. A page that needs none is skipped,
+/// so both are left out only if there is certainly nothing for them to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Triage {
+    /// Page number, starting at 1.
+    pub page: u32,
+    /// The page has text, for the language scan.
+    pub language: bool,
+    /// The page has images, drawings or unreadable characters that may show
+    /// text, for text recognition.
+    pub ocr: bool,
+}
+
+/// Text that is not on a page but tells what to look for there, such as the
+/// author's name. It seeds the language scan. Redaction always drops it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hint {
+    /// Where it comes from.
+    pub origin: Origin,
+    /// What the file calls it, such as `Author` or the name of a form field.
+    pub label: String,
+    /// The text.
+    pub text: String,
+}
+
+/// Where a [`Hint`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Document information.
+    Metadata,
+    /// The value of a form field.
+    FormField,
+    /// The author or text of a note.
+    Annotation,
+}
+
+/// A slow stage of a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Finding names and other data by understanding the text.
+    Language,
+    /// Reading text in images.
+    Ocr,
+}
+
+/// What a scan found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scan {
+    /// One entry for each different text.
+    pub findings: Vec<Finding>,
+    /// Which pages need the slow stages.
+    pub pages: Vec<Triage>,
+    /// Text from outside the pages.
+    pub hints: Vec<Hint>,
+    /// Stages that at least one page needs, but that did not run.
+    pub not_run: Vec<Stage>,
+    /// What could not be inspected.
+    pub not_checked: NotChecked,
+}
+
+/// A text that looks like personal data, wherever it occurs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    /// What it looks like.
+    pub kind: Kind,
+    /// The text itself. Goes into [`Job::found`] if accepted.
+    pub text: String,
+    /// Every occurrence.
+    pub places: Vec<Vec<Area>>,
+}
+
+/// Two independent reviews of a finished file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reviews {
+    /// Knows what had to be removed, and looks for leftovers of it.
+    pub informed: Leftovers,
+    /// Knows nothing, and looks at the file as if for the first time.
+    pub blind: Scan,
+}
+
+impl Reviews {
+    /// Whether the file may be exported. A stage that did not run counts
+    /// against it, so that a missing reviewer never clears a file.
+    #[must_use]
+    pub fn is_cleared(&self) -> bool {
+        self.informed.is_clean() && self.blind.findings.is_empty() && self.blind.not_run.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_two_complete_and_clean_reviews_clear_a_file() {
+        let clean = Reviews {
+            informed: Leftovers::default(),
+            blind: Scan::default(),
+        };
+        assert!(clean.is_cleared());
+
+        let mut leftovers = clean.clone();
+        leftovers.informed.terms_in_hidden_data = true;
+        let mut incomplete = clean.clone();
+        incomplete.blind.not_run = vec![Stage::Language];
+        let mut found = clean;
+        found.blind.findings.push(Finding {
+            kind: Kind::Email,
+            text: String::new(),
+            places: vec![],
+        });
+        for reviews in [leftovers, incomplete, found] {
+            assert!(!reviews.is_cleared(), "{reviews:?}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_located_line_by_line() {
+        let mark = |start, line, x0| Mark {
+            start,
+            line,
+            area: Area {
+                page: 1,
+                x0,
+                y0: 0.0,
+                x1: x0 + 5.0,
+                y1: 9.0,
+            },
+        };
+        let passage = Passage {
+            text: "\u{e9}b c\nd".into(),
+            marks: vec![
+                mark(0, 0, 0.0),
+                mark(2, 0, 5.0),
+                mark(4, 0, 20.0),
+                mark(6, 1, 0.0),
+            ],
+        };
+        let places = |range| {
+            passage
+                .locate(&range)
+                .iter()
+                .map(|a| (a.x0, a.x1))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(places(2..7), [(5.0, 25.0), (0.0, 5.0)]);
+        assert_eq!(places(0..2), [(0.0, 5.0)]);
+        assert_eq!(places(3..4), []);
     }
 }

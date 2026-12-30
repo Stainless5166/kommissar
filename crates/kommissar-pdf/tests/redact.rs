@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kommissar_model::{Area, Dropped, Job, Obstacle, Refusal, Report};
-use kommissar_pdf::{redact, verify};
+use kommissar_model::{Area, Dropped, Job, Obstacle, Origin, Refusal, Report};
+use kommissar_pdf::{contents, redact, verify};
 use kommissar_testdocs::{FIRST_NAME, PDF_MARKERS, Pdf, hostile_pdf, marker};
 
 const NAME: &str = "Zebedee Quill";
@@ -370,6 +370,84 @@ fn reports_form_fields_that_have_no_drawing() {
         let input = page_with("/Annots[10 0 R]", "", "", &[(&field(value), "")]);
         let (_, report) = clean(&input, &terms(&["Zebedee"]));
         assert_eq!(report.pages_with_missing_content, missing);
+    }
+}
+
+#[test]
+fn an_accepted_finding_has_to_be_there() {
+    let input = page("BT /H 12 Tf 10 50 Td (Zebedee Quill) Tj ET", "", &[]);
+    let mut job = terms(&["Quill"]);
+    job.found = vec!["ZEBEDEE".into()];
+    let (_, report) = clean(&input, &job);
+    assert_eq!(
+        (report.term_matches, report.found_matches),
+        (vec![1], vec![1])
+    );
+    job.found.push("somebody else".into());
+    assert_eq!(redact(&input, &job), Err(Refusal::FindingMissing));
+}
+
+#[test]
+fn passages_give_text_and_places() {
+    // Drawn from the bottom up, on a rotated page.
+    let content = "BT /H 10 Tf 0 1 -1 0 50 10 Tm (below) Tj 1 0 0 1 0 0 Tm \
+                   0 1 -1 0 30 10 Tm [(two) -500 (words)] TJ ET";
+    let input = page_with("/Rotate 90", content, "", &[]);
+    let passages = contents(&input).unwrap().passages;
+    assert_eq!(passages[0].text, "two words\nbelow\n");
+    let found = passages[0].locate(&(4..9));
+    assert_eq!((found.len(), found[0].page), (1, 1));
+    // Removing the area removes exactly that word.
+    let Area { x0, y0, x1, y1, .. } = found[0];
+    let (output, _) = clean(&input, &area(x0, y0, x1, y1));
+    assert_eq!(text(&output)[1], "belowtwo");
+}
+
+#[test]
+fn what_removal_brings_together_is_removed_too() {
+    let input = page(
+        "BT /H 12 Tf 10 50 Td (Ann a@b.org Smith, and Annie) Tj ET",
+        "",
+        &[],
+    );
+    let (output, _) = clean(&input, &terms(&["a@b.org", "Ann Smith"]));
+    assert_eq!(text(&output), [",andAnnie", ",andAnnie"]);
+}
+
+#[test]
+fn pages_are_sorted_by_what_they_need() {
+    let image = "q 9 0 0 9 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 40> EI Q";
+    let letter = "10 10 m 20 60 l 30 10 l 25 10 l 20 40 l 15 10 l 10 10 l f";
+    for (content, language, ocr) in [
+        ("", false, false),
+        (
+            "0.9 g 0 0 200 100 re f BT /H 9 Tf (- . -) Tj ET",
+            false,
+            false,
+        ),
+        ("BT /H 9 Tf (words) Tj ET 0 0 m 9 9 l S", true, false),
+        (image, false, true),
+        (letter, false, true),
+    ] {
+        let page = contents(&page(content, "", &[])).unwrap().pages[0];
+        assert_eq!((page.language, page.ocr), (language, ocr), "{content}");
+    }
+}
+
+#[test]
+fn hints_come_from_outside_the_pages() {
+    let hints = contents(&hostile_pdf()).unwrap().hints;
+    let all: Vec<_> = hints.iter().map(|h| (h.origin, h.text.as_str())).collect();
+    for (origin, place) in [
+        (Origin::Metadata, "document information"),
+        (Origin::FormField, "form field value"),
+        (Origin::Annotation, "annotation"),
+    ] {
+        let name = marker(place);
+        assert!(
+            all.iter().any(|(o, t)| *o == origin && t.contains(&name)),
+            "{place}: {all:?}"
+        );
     }
 }
 

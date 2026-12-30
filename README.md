@@ -26,12 +26,19 @@ cmake --build --preset release
 ## Redacting a PDF
 
 ```
-kommissar redact letter.pdf -o clean.pdf --term "Zebedee Quill" --area 1:50,60,200,90
+kommissar redact letter.pdf -o clean.pdf --allow-uncleared \
+    --term "Zebedee Quill" --area 1:50,60,200,90
 kommissar verify clean.pdf --term "Zebedee Quill"
 ```
 
-The program is `build/release/bin/kommissar`. It removes the text you name; it
-does not find personal data by itself yet. Text inside images is not found
+`kommissar scan letter.pdf` lists what looks like personal data, and
+`redact --find all` removes it. The scanner is a placeholder: it knows a few
+patterns such as email addresses and phone numbers, and no names.
+
+A result is written only if two reviews clear it. One of them needs the scan for
+names, which does not exist yet, so `--allow-uncleared` is needed for now.
+
+The program is `build/release/bin/kommissar`. Text inside images is not found
 either: the report lists the pages to look at. Do not rely on it for real
 documents before v1.0 without checking the result yourself.
 

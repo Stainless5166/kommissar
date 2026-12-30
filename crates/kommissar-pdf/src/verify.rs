@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
-use kommissar_model::{Findings, Job, Refusal};
+use kommissar_model::{Job, Leftovers, Refusal};
 
 use crate::analyse::{Reader, areas_on};
 use crate::matching::Terms;
-use crate::{Result, number};
+use crate::{Result, note_unchecked, number};
 
 /// Keys whose names come from a font. They describe the typeface, and any
 /// embedded font repeats them in a form that is not inspected either.
@@ -44,29 +44,24 @@ const STANDARD_NAMES: &str = "\
 
 const MAX_DEPTH: usize = 64;
 
-pub(crate) fn check(input: &[u8], job: &Job) -> Result<Findings> {
-    let terms = Terms::new(&job.terms);
+pub(crate) fn check(input: &[u8], job: &Job) -> Result<Leftovers> {
+    let terms = Terms::new(job.texts())?;
     if terms.is_empty() && job.areas.is_empty() {
         return Err(Refusal::BadJob);
     }
     let reader = Reader::new(input)?;
-    let mut findings = Findings::default();
+    let mut leftovers = Leftovers::default();
     for index in 0..reader.page_count() {
         let page = number(index + 1);
         let view = reader.page(index, &HashSet::new());
         let areas = areas_on(job, page);
         if terms.find(&view.glyphs, |_| false).matched.contains(&true) {
-            findings.pages_with_terms.push(page);
+            leftovers.pages_with_terms.push(page);
         }
         if view.glyphs.iter().any(|g| g.is_in(&areas)) {
-            findings.pages_with_text_in_areas.push(page);
+            leftovers.pages_with_text_in_areas.push(page);
         }
-        if view.images > 0 {
-            findings.not_checked.pages_with_images.push(page);
-        }
-        if view.has_unreadable_text() {
-            findings.not_checked.pages_with_unreadable_text.push(page);
-        }
+        note_unchecked(&mut leftovers.not_checked, page, &view);
     }
 
     let mut search = Search {
@@ -79,9 +74,9 @@ pub(crate) fn check(input: &[u8], job: &Job) -> Result<Findings> {
     }
     // Search between the objects too, in case something is not part of any.
     search.data(&skeleton(input));
-    findings.terms_in_hidden_data = search.found;
-    findings.has_hidden_parts = search.hidden_parts || count(input, b"%%EOF") != 1;
-    Ok(findings)
+    leftovers.terms_in_hidden_data = search.found;
+    leftovers.has_hidden_parts = search.hidden_parts || count(input, b"%%EOF") != 1;
+    Ok(leftovers)
 }
 
 struct Search<'a> {

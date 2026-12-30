@@ -2,16 +2,18 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kommissar_engine::client::Worker;
 use kommissar_engine::protocol::ErrorCode;
-use kommissar_model::{Dropped, Findings, NotChecked, Obstacle, Refusal, Report};
+use kommissar_model::{
+    Dropped, Job, Kind, Leftovers, NotChecked, Obstacle, Refusal, Report, Scan, Stage, Triage,
+};
 use tempfile::NamedTempFile;
 
-use crate::options::{self, Options};
+use crate::options::{self, Options, kind_name};
 
 /// Why a command stopped.
 enum Stop {
@@ -20,6 +22,10 @@ enum Stop {
 }
 
 type Outcome = Result<ExitCode, Stop>;
+
+pub(crate) fn scan(args: &[OsString]) -> ExitCode {
+    finish(read_options(args).and_then(|options| run_scan(&options)))
+}
 
 pub(crate) fn redact(args: &[OsString]) -> ExitCode {
     finish(read_options(args).and_then(|options| run_redact(&options)))
@@ -52,11 +58,58 @@ fn read_options(args: &[OsString]) -> Result<Options, Stop> {
     options::parse(args, lines).map_err(Stop::Usage)
 }
 
+fn run_scan(options: &Options) -> Outcome {
+    let job = &options.job;
+    let other = !job.terms.is_empty() || !job.areas.is_empty() || job.flatten;
+    if options.output.is_some() || options.force || other || options.allow_uncleared {
+        return Err(Stop::Usage("scan only takes --find and --show".into()));
+    }
+    let kinds = if options.find.is_empty() {
+        Kind::ALL
+    } else {
+        &options.find
+    };
+    let scan = find(&program()?, open(&options.input)?, kinds)?;
+    print_scan(&scan, options.show);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn find(program: &Path, input: File, kinds: &[Kind]) -> Result<Scan, Stop> {
+    Worker::scan(program, input, kinds.to_vec())
+        .map_err(failed("the engine failed"))?
+        .map_err(|code| Stop::Failed(explain(code)))
+}
+
+/// Adds what a scan finds to the job. Here every finding counts as accepted;
+/// the application lets the user choose at this point.
+fn add_findings(program: &Path, input: &mut File, options: &Options) -> Result<Job, Stop> {
+    let mut job = options.job.clone();
+    if !options.find.is_empty() {
+        // Not opened again by name, so that it is certainly the same file.
+        let file = input.try_clone().map_err(failed("cannot read the file"))?;
+        let scan = find(program, file, &options.find)?;
+        input.rewind().map_err(failed("cannot read the file"))?;
+        job.found = scan.findings.into_iter().map(|f| f.text).collect();
+    }
+    if job.texts().next().is_none() && job.areas.is_empty() {
+        return Err(Stop::Failed(
+            "nothing was found, so nothing was written".into(),
+        ));
+    }
+    Ok(job)
+}
+
 fn run_redact(options: &Options) -> Outcome {
     let Some(output) = &options.output else {
         return Err(Stop::Usage("no output given: use -o".into()));
     };
-    let input = open(&options.input)?;
+    if options.find.is_empty() {
+        needs_a_target(options)?;
+    }
+    if options.show {
+        return Err(Stop::Usage("--show is for scan".into()));
+    }
+    let mut input = open(&options.input)?;
     if output.exists() {
         let same = |path: &Path| fs::canonicalize(path).ok();
         if same(output) == same(&options.input) {
@@ -76,17 +129,31 @@ fn run_redact(options: &Options) -> Outcome {
     let result = NamedTempFile::new_in(folder).map_err(failed("cannot write the output"))?;
     let file = result.reopen().map_err(failed("cannot write the output"))?;
     let program = program()?;
-    let report = Worker::redact(&program, input, file, options.job.clone())
+    let job = add_findings(&program, &mut input, options)?;
+    let report = Worker::redact(&program, input, file, job.clone())
         .map_err(failed("the engine failed"))?
         .map_err(|code| Stop::Failed(explain(code)))?;
 
-    // A second worker, which never saw the original, checks what is on disk.
-    let file = result.reopen().map_err(failed("cannot read the output"))?;
-    let findings = Worker::verify(&program, file, options.job.clone())
+    // The user's file does not exist under its name until this is decided.
+    let copy = || result.reopen().map_err(failed("cannot read the output"));
+    let reviews = Worker::review(&program, [copy()?, copy()?], job)
         .map_err(failed("the engine failed"))?
         .map_err(|code| Stop::Failed(explain(code)))?;
-    if !findings.is_clean() {
+    if !reviews.informed.is_clean() {
+        // Something that had to go is still there. This cannot be overridden.
         return Err(Stop::Failed(explain(ErrorCode::Refused(Refusal::NotClean))));
+    }
+    if !reviews.is_cleared() {
+        println!("NOT CLEARED. The review of the result without context says:");
+        print_scan(&reviews.blind, false);
+        if !options.allow_uncleared {
+            return Err(Stop::Failed(
+                "the result is not cleared, so nothing was written; \
+                 --allow-uncleared writes it anyway"
+                    .into(),
+            ));
+        }
+        println!();
     }
 
     let error = "cannot write the output";
@@ -102,19 +169,33 @@ fn run_redact(options: &Options) -> Outcome {
 }
 
 fn run_verify(options: Options) -> Outcome {
-    if options.output.is_some() || options.force || options.job.flatten {
+    if options.output.is_some() || options.force || options.allow_uncleared || options.job.flatten {
         return Err(Stop::Usage("verify does not write anything".into()));
     }
+    if !options.find.is_empty() || options.show {
+        return Err(Stop::Usage(
+            "--find and --show are for scan and redact".into(),
+        ));
+    }
+    needs_a_target(&options)?;
     let input = open(&options.input)?;
-    let findings = Worker::verify(&program()?, input, options.job)
+    let leftovers = Worker::verify(&program()?, input, options.job)
         .map_err(failed("the engine failed"))?
         .map_err(|code| Stop::Failed(explain(code)))?;
-    print_findings(&findings);
-    Ok(if findings.is_clean() {
+    print_leftovers(&leftovers);
+    Ok(if leftovers.is_clean() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn needs_a_target(options: &Options) -> Result<(), Stop> {
+    if options.job.areas.is_empty() && options.job.terms.is_empty() {
+        let message = "nothing to look for: use --find, --term, --terms-file or --area";
+        return Err(Stop::Usage(message.into()));
+    }
+    Ok(())
 }
 
 fn program() -> Result<PathBuf, Stop> {
@@ -133,10 +214,53 @@ fn failed(what: &'static str) -> impl Fn(io::Error) -> Stop {
     move |error| Stop::Failed(format!("{what}: {error}"))
 }
 
+fn print_scan(scan: &Scan, show: bool) {
+    if scan.findings.is_empty() {
+        println!("Nothing found");
+    }
+    for (number, finding) in (1..).zip(&scan.findings) {
+        let mut pages: Vec<_> = finding.places.iter().flatten().map(|a| a.page).collect();
+        pages.dedup();
+        let (kind, count) = (kind_name(finding.kind), finding.places.len());
+        print!("{number}. {kind}, {count} on pages {}", list(&pages));
+        if show {
+            // Escaped, because a document could contain terminal commands.
+            print!(": {}", finding.text.escape_debug());
+        }
+        println!();
+    }
+    let pages = |wanted: fn(&Triage) -> bool| {
+        let pages = scan.pages.iter().filter(|p| wanted(p));
+        list(&pages.map(|p| p.page).collect::<Vec<_>>())
+    };
+    let skipped = pages(|p| !p.language && !p.ocr);
+    if !skipped.is_empty() {
+        println!("Empty pages: {skipped}");
+    }
+    if !scan.hints.is_empty() {
+        let count = scan.hints.len();
+        println!("Hints from metadata, form fields and notes: {count}");
+    }
+    for stage in &scan.not_run {
+        match stage {
+            Stage::Language => println!(
+                "NOT RUN: names and context on pages {}",
+                pages(|p| p.language)
+            ),
+            Stage::Ocr => println!("NOT RUN: text recognition on pages {}", pages(|p| p.ocr)),
+        }
+    }
+}
+
 fn print_report(report: &Report) {
     for (number, count) in (1..).zip(&report.term_matches) {
         // By number, because output often ends up in logs.
         println!("Term {number}: {count} removed");
+    }
+    if !report.found_matches.is_empty() {
+        let count: u32 = report.found_matches.iter().sum();
+        let texts = report.found_matches.len();
+        println!("Found and removed: {texts} different texts, {count} in total");
     }
     println!("Characters removed: {}", report.characters);
     println!("Images erased in part: {}", report.images_erased);
@@ -156,24 +280,24 @@ fn print_report(report: &Report) {
     print_not_checked(&report.not_checked);
 }
 
-fn print_findings(findings: &Findings) {
-    if findings.is_clean() {
+fn print_leftovers(leftovers: &Leftovers) {
+    if leftovers.is_clean() {
         println!("Nothing found");
     }
-    if !findings.pages_with_terms.is_empty() {
-        println!("Terms on pages: {}", list(&findings.pages_with_terms));
+    if !leftovers.pages_with_terms.is_empty() {
+        println!("Terms on pages: {}", list(&leftovers.pages_with_terms));
     }
-    if !findings.pages_with_text_in_areas.is_empty() {
-        let pages = list(&findings.pages_with_text_in_areas);
+    if !leftovers.pages_with_text_in_areas.is_empty() {
+        let pages = list(&leftovers.pages_with_text_in_areas);
         println!("Text inside the areas on pages: {pages}");
     }
-    if findings.terms_in_hidden_data {
+    if leftovers.terms_in_hidden_data {
         println!("Terms outside the page text, such as in metadata");
     }
-    if findings.has_hidden_parts {
+    if leftovers.has_hidden_parts {
         println!("Hidden parts, such as metadata, notes or earlier versions");
     }
-    print_not_checked(&findings.not_checked);
+    print_not_checked(&leftovers.not_checked);
 }
 
 fn print_not_checked(not_checked: &NotChecked) {
@@ -211,6 +335,7 @@ fn dropped(part: Dropped) -> &'static str {
 fn explain(code: ErrorCode) -> String {
     let refusal = match code {
         ErrorCode::Refused(refusal) => refusal,
+        ErrorCode::TooManyFindings => return "too much was found to report at once".into(),
         ErrorCode::File => return "the engine could not use the files".into(),
         _ => return "the engine does not match this program".into(),
     };
@@ -218,6 +343,9 @@ fn explain(code: ErrorCode) -> String {
         Refusal::Damaged => "this is not a PDF, or it is damaged".into(),
         Refusal::Encrypted => "the PDF is encrypted; remove its protection first".into(),
         Refusal::TooLarge => "the PDF is too large".into(),
+        Refusal::FindingMissing => {
+            "something found by the scan could not be located again, so nothing was written".into()
+        }
         Refusal::BadJob => "an area is not on any page, or a term has no letters or digits".into(),
         Refusal::NotClean => {
             "the result did not pass the final check, so nothing was written".into()

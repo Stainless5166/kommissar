@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 hayro.workspace = true
 hayro-interpret.workspace = true
 kommissar-model.workspace = true

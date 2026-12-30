@@ -6,7 +6,7 @@
 
 use std::io::{self, Read, Write};
 
-use kommissar_model::{Findings, Job, Refusal, Report};
+use kommissar_model::{Job, Kind, Leftovers, Refusal, Report, Scan};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Version of the protocol. Both sides must use the same one.
@@ -34,25 +34,32 @@ pub enum Call {
         /// The caller's [`PROTOCOL_VERSION`].
         protocol: u32,
     },
+    /// Looks for personal data in the first file. Answered with a [`Scan`].
+    Scan {
+        /// What to look for.
+        kinds: Vec<Kind>,
+    },
     /// Redacts the first file and writes the result to the second one.
     /// Answered with a [`Report`].
     Redact(Job),
     /// Searches the first file for what the job describes. Answered with
-    /// [`Findings`].
+    /// [`Leftovers`].
     Verify(Job),
 }
 
 /// Every possible result, as sent by the worker. The caller knows from its
 /// request which one to expect.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Answer {
     /// To [`Call::Hello`].
     Hello(Hello),
+    /// To [`Call::Scan`].
+    Scan(Scan),
     /// To [`Call::Redact`].
     Report(Report),
     /// To [`Call::Verify`].
-    Findings(Findings),
+    Leftovers(Leftovers),
 }
 
 /// The worker's answer to one request.
@@ -86,6 +93,8 @@ pub enum ErrorCode {
     UnexpectedRequest,
     /// The worker was started without the files it needs, or cannot use them.
     File,
+    /// The answer is over [`MAX_MESSAGE`]. It is never cut short instead.
+    TooManyFindings,
     /// The document was read, but is not acceptable.
     Refused(Refusal),
 }
@@ -222,6 +231,10 @@ mod tests {
         ));
         check::<Request>(include_str!(
             "../../../protocol/examples/redact-request.json"
+        ));
+        check::<Request>(include_str!("../../../protocol/examples/scan-request.json"));
+        check::<Response<Scan>>(include_str!(
+            "../../../protocol/examples/scan-response.json"
         ));
         check::<Response<Report>>(include_str!(
             "../../../protocol/examples/redact-response.json"

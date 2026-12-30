@@ -92,6 +92,16 @@ independent PDF readers (Poppler, PDFium and MuPDF), and the
 [MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set.
 
 ### M2: Finding people and personal data
+The scan has stages: a quick one that also sorts the pages, then a language scan
+seeded by it, with text recognition in parallel. After redaction, two reviews
+run in parallel, one with and one without the earlier context, and a file is
+exported only if both are clean. See
+[Dataflow](docs/ARCHITECTURE.md#dataflow).
+
+**Progress:** this flow works from end to end with a placeholder quick scan of
+four plain patterns. The language scan and text recognition are reported as not
+run, so files with text are not cleared yet.
+
 - Pattern detectors with checksum validation and surrounding-word context
 - Name detection with a local model, plus user allow and deny lists
 - Review panel: accept, reject, apply to all matches in the document

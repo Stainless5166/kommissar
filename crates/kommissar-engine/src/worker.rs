@@ -4,13 +4,13 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 
-use kommissar_model::Job;
+use kommissar_model::{Job, Kind};
 
 use crate::protocol::{
     Answer, Call, ErrorCode, Hello, Outcome, PROTOCOL_VERSION, Request, Response, read_message,
     write_message,
 };
-use crate::sandbox;
+use crate::{sandbox, scan};
 
 /// Exit code when the sandbox could not be set up.
 pub const EXIT_NO_SANDBOX: i32 = 71;
@@ -75,6 +75,12 @@ impl Documents {
         read.map(|_| bytes).map_err(|_| ErrorCode::File)
     }
 
+    fn scan(&mut self, kinds: &[Kind]) -> Result<Answer, ErrorCode> {
+        let contents = kommissar_pdf::contents(&self.read()?);
+        let contents = contents.map_err(ErrorCode::Refused)?;
+        Ok(Answer::Scan(scan::scan(contents, kinds)))
+    }
+
     fn redact(&mut self, job: &Job) -> Result<Answer, ErrorCode> {
         let input = self.read()?;
         let mut output = self.output.take().ok_or(ErrorCode::File)?;
@@ -84,8 +90,8 @@ impl Documents {
     }
 
     fn verify(&mut self, job: &Job) -> Result<Answer, ErrorCode> {
-        let findings = kommissar_pdf::verify(&self.read()?, job);
-        findings.map(Answer::Findings).map_err(ErrorCode::Refused)
+        let leftovers = kommissar_pdf::verify(&self.read()?, job);
+        leftovers.map(Answer::Leftovers).map_err(ErrorCode::Refused)
     }
 }
 
@@ -121,6 +127,7 @@ fn serve(
                 Ok(Answer::Hello(hello()))
             }
             _ if !greeted => Err(ErrorCode::UnexpectedRequest),
+            Call::Scan { kinds } => documents.scan(&kinds),
             Call::Redact(job) => documents.redact(&job),
             Call::Verify(job) => documents.verify(&job),
         };
@@ -131,7 +138,15 @@ fn serve(
                 Err(code) => Outcome::Error(code),
             },
         };
-        write_message(output, &response)?;
+        match write_message(output, &response) {
+            // Nothing has been written yet in this case.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let outcome = Outcome::<Answer>::Error(ErrorCode::TooManyFindings);
+                let id = request.id;
+                write_message(output, &Response { id, outcome })?;
+            }
+            result => result?,
+        }
     }
     Ok(())
 }

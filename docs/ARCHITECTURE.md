@@ -65,28 +65,85 @@ codes, so document text cannot reach a log through them. The example messages in
 `protocol/examples` are read by both the Rust and the C++ tests, which keeps the
 two implementations in step.
 
-Requests so far: `hello`, `redact` and `verify`. Planned: `open`, `render`,
-`detect`. To cancel, the parent stops the worker. Documents are passed as
+Requests so far: `hello`, `scan`, `redact` and `verify`. Planned: `open` and
+`render`. To cancel, the parent stops the worker. Documents are passed as
 descriptors 3 (input) and 4 (output), announced by `kommissar worker --files N`.
 
 The system-call list depends on the C library, not only on our code: a newer
 glibc needed one more call than an older one. Test on the newest distribution,
 not just the oldest.
 
+### Dataflow
+
+```
+ 1 quick scan      known formats, metadata, form fields, notes, page triage
+        │
+        ├── nothing to read ─► page skipped
+        ├── text ────────────► 2a language scan ◄── seeds: findings and hints
+        └── images ──────────► 2b text recognition ──► 2a as each page is done
+                                        │
+ 3 decision        everything in the application: accept, reject,
+        │          add terms and areas by hand
+        ▼
+ 4 redaction       new file, not yet under its final name
+        │
+        ├── 5a informed review: knows what had to go
+        └── 5b blind review:    sees only the new file
+        │
+ 6 export          only if both reviews are complete and find nothing;
+                   otherwise back to 3
+```
+
+| Stage | State |
+|---|---|
+| 1 quick scan | Works; its patterns are a placeholder |
+| 2a language scan, 2b text recognition | Not there. Reported as "not run", with the pages that need them |
+| 3 decision | Command line only: `--find`, `--term`, `--area` |
+| 4 redaction | Works |
+| 5a informed review | Works, as a search for leftovers of the job. To become a language review as well |
+| 5b blind review | Runs stages 1 and 2 on the new file, so only stage 1 so far |
+| 6 export | Works. `--allow-uncleared` overrides 5b, never 5a |
+
+Rules:
+
+- A page is skipped only if there is certainly nothing to read: no letters or
+  digits, no images, no unreadable characters, and no drawings that could be
+  letters. Finding no known format does *not* clear a page, because a name
+  matches no format. Pages with text always go to the language scan.
+- A page can need both slow stages. On a page with text, drawings are not sent
+  to text recognition, so words drawn as shapes there are missed.
+- A stage that did not run counts against the file. A missing or crashed
+  reviewer can therefore never clear one.
+- The two reviews run at the same time in separate workers, and neither sees the
+  original. The blind one gets no findings, hints or terms.
+- What the user rejects on purpose will be found again by the blind review. The
+  application has to compare the two and must not tell the reviewer.
+- Format crates and detectors do not know each other. They share only the types
+  in `kommissar-model`, and the engine joins them (`scan.rs`). A new format
+  supplies `Contents`; a new detector takes text and returns ranges.
+- A **passage** is text in reading order that knows where each character is. The
+  scan and the redactor use the same code to order the characters.
+- A **finding** is one text with every place it occurs. Accepting it removes that
+  text everywhere in the document. Rejecting single places is not possible yet.
+- Findings go back to the redactor as text, not as positions. The redactor looks
+  for them itself and refuses the job if one is not there, so a scan of another
+  or a changed file cannot lead to a file that only seems clean.
+- Removal is repeated until nothing matches, because taking something out can
+  bring two parts of another text together.
+- Findings are the only messages that contain document text. They exist to be
+  shown to the user and must not be logged; `kommissar scan` prints them only
+  with `--show`. An answer that is too large is an error, never cut short.
+
 ### Detection
 
-Every format is reduced to the same model: text spans, each with a link back to
-its exact source. Detectors only see spans, so they work for all formats.
+**`kommissar-detect` is a placeholder** with four plain patterns: email, phone,
+National Insurance number and NHS number. It has no checksums, context or names.
+The real scanner replaces the inside of `Scanner::scan` and keeps its interface:
 
 1. **Patterns** with validation (NHS modulus 11, IBAN modulus 97, and so on)
 2. **Context** words that raise or lower confidence
 3. **Names** from a local model, plus allow and deny lists
 4. **Merge** overlapping findings and attach the reason for each
-
-Matching runs on text joined across spans, because one name is often split
-between several formatting runs. Do not rely on a PDF library's string search:
-in our experiment, different MuPDF versions and bindings returned different
-numbers of matches for the same file.
 
 ### PDF redaction
 
@@ -152,12 +209,12 @@ never linked, bundled or a build requirement for the product.
 
 ## Layout
 
-Present now: `kommissar-model`, `kommissar-pdf`, `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
+Present now: `kommissar-model`, `kommissar-detect` (placeholder), `kommissar-pdf`, `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
 `protocol`, `ci` and `tools`. The rest is planned.
 
 ```
 crates/
-  kommissar-model/      jobs, reports; later spans, findings, policies
+  kommissar-model/      passages, findings, jobs, reports; later policies
   kommissar-detect/     patterns, context, names
   kommissar-pdf/        PDF reading, redaction, rendering
   kommissar-package/    shared ZIP+XML layer; ODF and OOXML

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use command_fds::{CommandFdExt, FdMapping};
-use kommissar_model::{Findings, Job, Report};
+use kommissar_model::{Job, Kind, Leftovers, Report, Reviews, Scan};
 use serde::de::DeserializeOwned;
 
 use crate::protocol::{
@@ -37,6 +37,15 @@ impl Worker {
         Self::with_files(program, vec![])
     }
 
+    /// Looks for personal data in `input` in a worker of its own.
+    ///
+    /// # Errors
+    /// Fails if the worker does not work correctly.
+    pub fn scan(program: &Path, input: File, kinds: Vec<Kind>) -> io::Result<Reply<Scan>> {
+        let (mut worker, _) = Self::with_files(program, vec![input])?;
+        worker.request(Call::Scan { kinds })
+    }
+
     /// Redacts `input` in a worker of its own and writes to `output`.
     ///
     /// # Errors
@@ -55,9 +64,30 @@ impl Worker {
     ///
     /// # Errors
     /// Fails if the worker does not work correctly.
-    pub fn verify(program: &Path, input: File, job: Job) -> io::Result<Reply<Findings>> {
+    pub fn verify(program: &Path, input: File, job: Job) -> io::Result<Reply<Leftovers>> {
         let (mut worker, _) = Self::with_files(program, vec![input])?;
         worker.request(Call::Verify(job))
+    }
+
+    /// Has a finished file reviewed twice at the same time, in workers that never
+    /// saw the original: once with the job, and once without any context.
+    ///
+    /// Each review needs a `File` of its own, with its own position.
+    ///
+    /// # Errors
+    /// Fails if a worker does not work correctly.
+    pub fn review(program: &Path, files: [File; 2], job: Job) -> io::Result<Reply<Reviews>> {
+        let [first, second] = files;
+        let (informed, blind) = std::thread::scope(|scope| {
+            let informed = scope.spawn(|| Self::verify(program, first, job));
+            let blind = Self::scan(program, second, Kind::ALL.to_vec());
+            (informed.join(), blind)
+        });
+        let informed = informed.map_err(|_| io::Error::other("a review failed"))??;
+        Ok(match (informed, blind?) {
+            (Ok(informed), Ok(blind)) => Ok(Reviews { informed, blind }),
+            (Err(code), _) | (_, Err(code)) => Err(code),
+        })
     }
 
     fn with_files(program: &Path, files: Vec<File>) -> io::Result<(Self, Hello)> {

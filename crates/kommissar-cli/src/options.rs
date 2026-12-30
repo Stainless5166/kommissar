@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use kommissar_model::{Area, Job};
+use kommissar_model::{Area, Job, Kind};
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Options {
@@ -11,6 +11,22 @@ pub(crate) struct Options {
     pub output: Option<PathBuf>,
     pub force: bool,
     pub job: Job,
+    /// Kinds of personal data to look for.
+    pub find: Vec<Kind>,
+    /// Show what was found, not only where.
+    pub show: bool,
+    /// Write a result that the reviews did not clear.
+    pub allow_uncleared: bool,
+}
+
+/// Every kind, with its name on the command line.
+pub(crate) fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Email => "email",
+        Kind::Phone => "phone",
+        Kind::NationalInsurance => "ni-number",
+        Kind::NhsNumber => "nhs-number",
+    }
 }
 
 /// Reads `args`. `lines` returns the content of a file of terms.
@@ -30,6 +46,12 @@ pub(crate) fn parse(
             Some("-o" | "--output") => options.output = Some(value()?.into()),
             Some("--force") => options.force = true,
             Some("--flatten") => options.job.flatten = true,
+            Some("--allow-uncleared") => options.allow_uncleared = true,
+            Some("--show") => options.show = true,
+            Some("--find") => {
+                let names = value()?.to_str().and_then(kinds);
+                options.find = names.ok_or("--find does not know this kind")?;
+            }
             Some("--term") => {
                 let term = value()?.to_str().ok_or("--term is not valid text")?;
                 options.job.terms.push(term.into());
@@ -50,13 +72,18 @@ pub(crate) fn parse(
         }
     }
     options.input = input.ok_or("no file given")?;
-    if options.job.areas.is_empty() && options.job.terms.is_empty() {
-        return Err("nothing to look for: use --term, --terms-file or --area".into());
-    }
     if options.job.terms.iter().any(|t| t.trim().is_empty()) {
         return Err("--term is empty".into());
     }
     Ok(options)
+}
+
+fn kinds(names: &str) -> Option<Vec<Kind>> {
+    if names == "all" {
+        return Some(Kind::ALL.to_vec());
+    }
+    let kind = |name| Kind::ALL.iter().copied().find(|k| kind_name(*k) == name);
+    names.split(',').map(kind).collect()
 }
 
 fn area(text: &str) -> Option<Area> {
@@ -96,6 +123,8 @@ mod tests {
             "--area",
             "2:1,2,3.5,4",
             "--flatten",
+            "--find",
+            "phone,email",
         ]);
         let options = options.unwrap();
         assert_eq!(options.input, PathBuf::from("in.pdf"));
@@ -104,6 +133,7 @@ mod tests {
             (options.job.areas[0].page, options.job.areas[0].x1),
             (2, 3.5)
         );
+        assert_eq!(options.find, [Kind::Phone, Kind::Email]);
         assert!(options.job.flatten && !options.force);
     }
 
@@ -111,7 +141,7 @@ mod tests {
     fn rejects_mistakes() {
         for args in [
             &["--term", "a"][..],
-            &["in.pdf"],
+            &["in.pdf", "--find", "email,nonsense"],
             &["in.pdf", "--term"],
             &["in.pdf", "--term", " "],
             &["in.pdf", "other.pdf", "--term", "a"],

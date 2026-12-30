@@ -129,7 +129,11 @@ fn redacts_and_verifies_a_document() {
         "{text}"
     );
 
-    let redact = [&["redact", "in.pdf", "-o", "out.pdf"][..], &terms].concat();
+    let redact = [
+        &["redact", "in.pdf", "-o", "out.pdf", "--allow-uncleared"][..],
+        &terms,
+    ]
+    .concat();
     let (code, text) = run(folder, &redact);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("Term 1: 1 removed"), "{text}");
@@ -171,30 +175,120 @@ fn nothing_is_written_when_a_document_is_refused() {
 /// Drawing a page needs more of the system than anything else does.
 #[test]
 fn pages_can_be_flattened_inside_the_sandbox() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    std::fs::write(
+        folder.join("in.pdf"),
+        page("BT /F 12 Tf 10 50 Td (Zebedee) Tj ET unknown-operator ("),
+    )
+    .unwrap();
+    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "zebedee"];
+    let (code, text) = run(folder, &redact);
+    assert!(code == Some(1) && text.contains("--flatten"), "{text}");
+    let (code, text) = run(
+        folder,
+        &[&redact[..], &["--flatten", "--allow-uncleared"]].concat(),
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("pictures: 1") && text.contains("Term 1: 1"),
+        "{text}"
+    );
+}
+
+/// A one-page document that uses the font /F.
+fn page(content: &str) -> Vec<u8> {
     let mut pdf = Pdf::default();
     pdf.object(1, "<</Type/Catalog/Pages 2 0 R>>");
     pdf.object(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>");
     let resources = "/Resources<</Font<</F 5 0 R>>>>";
     pdf.object(
         3,
-        &format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R{resources}>>"),
+        &format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 100]/Contents 4 0 R{resources}>>"),
     );
-    pdf.stream(
-        4,
-        "",
-        "BT /F 12 Tf 10 50 Td (Zebedee) Tj ET unknown-operator (",
-    );
+    pdf.stream(4, "", content);
     pdf.object(5, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>");
+    pdf.finish()
+}
+
+/// The second review does not know the job, so it sees what was not asked for.
+#[test]
+fn the_blind_review_reports_what_was_missed() {
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path();
-    std::fs::write(folder.join("in.pdf"), pdf.finish()).unwrap();
-    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "zebedee"];
+    let content = "BT /F 12 Tf 10 50 Td (Zebedee, z@example.org) Tj ET";
+    std::fs::write(folder.join("in.pdf"), page(content)).unwrap();
+    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "Zebedee"];
     let (code, text) = run(folder, &redact);
-    assert!(code == Some(1) && text.contains("--flatten"), "{text}");
-    let (code, text) = run(folder, &[&redact[..], &["--flatten"]].concat());
-    assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains("pictures: 1") && text.contains("Term 1: 1"),
+        code == Some(1) && text.contains("1. email, 1 on pages 1"),
         "{text}"
     );
+}
+
+/// Nothing is left to read, so both reviews are complete.
+#[test]
+fn a_result_without_any_content_is_cleared() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    let content = "BT /F 12 Tf 10 50 Td (Zebedee) Tj ET";
+    std::fs::write(folder.join("in.pdf"), page(content)).unwrap();
+    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--term", "Zebedee"];
+    let (code, text) = run(folder, &redact);
+    assert!(code == Some(0) && !text.contains("NOT CLEARED"), "{text}");
+}
+
+/// The whole way: text, detection, acceptance, redaction and verification.
+#[test]
+fn what_a_scan_finds_can_be_redacted() {
+    // An address drawn in pieces, a number broken across lines without any
+    // space characters, and the address again in other words.
+    let content = "BT /F 12 Tf 10 80 Td [(Mail z.qu) 20 (ill@exam)] TJ (ple.org or) Tj \
+                   0 -15 Td [(call) -400 (01632) -300 (960)] TJ 0 -15 Td (123 today.) Tj \
+                   0 -15 Td (z.quill@example.org again) Tj ET";
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path();
+    std::fs::write(folder.join("in.pdf"), page(content)).unwrap();
+
+    let (code, text) = run(folder, &["scan", "in.pdf"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("1. email, 2 on pages 1\n2. phone, 1 on"),
+        "{text}"
+    );
+    assert!(!text.contains("quill") && !text.contains("01632"), "{text}");
+    let (_, text) = run(folder, &["scan", "in.pdf", "--show", "--find", "phone"]);
+    assert!(
+        text.contains(r"1. phone, 1 on pages 1: 01632 960\n123"),
+        "{text}"
+    );
+
+    let redact = ["redact", "in.pdf", "-o", "out.pdf", "--find", "all"];
+    // Without a scan for names nothing is cleared, and so nothing is written.
+    let (code, text) = run(folder, &redact);
+    assert!(code == Some(1) && text.contains("NOT CLEARED"), "{text}");
+    assert!(
+        text.contains("NOT RUN: names and context on pages 1"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+
+    let allowed = [&redact[..], &["--allow-uncleared"]].concat();
+    let (code, text) = run(folder, &allowed);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("2 different texts, 3 in total"), "{text}");
+    let terms = ["--term", "z.quill@example.org", "--term", "01632960123"];
+    let (code, text) = run(folder, &[&["verify", "out.pdf"][..], &terms].concat());
+    assert_eq!(code, Some(0), "{text}");
+    let (_, text) = run(folder, &["scan", "out.pdf"]);
+    assert!(text.starts_with("Nothing found\nNOT RUN"), "{text}");
+
+    // With nothing to remove there is no result that could look like a success.
+    let again = ["redact", "out.pdf", "-o", "again.pdf", "--find", "all"];
+    let (code, text) = run(folder, &again);
+    assert!(
+        code == Some(1) && text.contains("nothing was found"),
+        "{text}"
+    );
+    assert!(!folder.join("again.pdf").exists());
 }

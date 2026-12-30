@@ -6,4 +6,5 @@
 pub mod client;
 pub mod protocol;
 pub mod sandbox;
+mod scan;
 pub mod worker;

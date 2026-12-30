@@ -1,1 +1,1 @@
-{"id": 2, "result": {"pages": 1, "term_matches": [1], "characters": 13, "images_erased": 0, "artwork_removed": 0, "flattened": [], "dropped": ["metadata"], "pages_with_missing_content": [], "not_checked": {"pages_with_images": [1], "pages_with_unreadable_text": []}}}
+{"id": 2, "result": {"pages": 1, "term_matches": [1], "found_matches": [2], "characters": 13, "images_erased": 0, "artwork_removed": 0, "flattened": [], "dropped": ["metadata"], "pages_with_missing_content": [], "not_checked": {"pages_with_images": [1], "pages_with_unreadable_text": []}}}

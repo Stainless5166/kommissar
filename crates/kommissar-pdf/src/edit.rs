@@ -60,12 +60,28 @@ pub(crate) fn page(
         hidden[i] = tree.nodes[node].items[item].hidden;
     }
 
-    let matches = terms.find(&view.glyphs, |i| hidden[i]);
+    let mut matches = terms.find(&view.glyphs, |i| hidden[i]);
+    let mut removed: Vec<bool> = (view.glyphs.iter().enumerate())
+        .map(|(i, g)| hidden[i] || matches.matched[i] || g.is_in(areas))
+        .collect();
+    // Removing something brings what was around it together, and that can form
+    // another match: "Ann" and "Smith" on either side of an address.
+    loop {
+        let more = terms.find(&view.glyphs, |i| removed[i]);
+        if !more.matched.contains(&true) {
+            break;
+        }
+        for (count, n) in matches.counts.iter_mut().zip(more.counts) {
+            *count += n;
+        }
+        for (i, _) in more.matched.iter().enumerate().filter(|(_, m)| **m) {
+            matches.matched[i] = true;
+            removed[i] = true;
+        }
+    }
     let mut result = PageEdits {
         term_matches: matches.counts,
-        removed: (view.glyphs.iter().enumerate())
-            .map(|(i, g)| hidden[i] || matches.matched[i] || g.is_in(areas))
-            .collect(),
+        removed,
         ..PageEdits::default()
     };
 

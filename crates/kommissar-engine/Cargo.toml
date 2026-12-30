@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 command-fds.workspace = true
+kommissar-detect.workspace = true
 kommissar-model.workspace = true
 kommissar-pdf.workspace = true
 landlock.workspace = true

@@ -19,11 +19,12 @@ mod edit;
 mod flatten;
 mod matching;
 mod normalize;
+mod passages;
 mod verify;
 
 use std::collections::HashSet;
 
-use kommissar_model::{Findings, Job, Obstacle, Refusal, Report};
+use kommissar_model::{Contents, Job, Leftovers, NotChecked, Obstacle, Refusal, Report};
 
 use analyse::{Glyph, PageView};
 use assemble::{Output, PageOutput};
@@ -42,7 +43,7 @@ pub const MAX_FILE: usize = 512 * 1024 * 1024;
 /// # Errors
 /// Returns why the document was refused. No partial result is ever returned.
 pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
-    let terms = matching::Terms::new(&job.terms);
+    let terms = matching::Terms::new(job.texts())?;
     if terms.is_empty() && job.areas.is_empty() {
         return Err(Refusal::BadJob);
     }
@@ -56,7 +57,7 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
 
     let mut report = Report {
         pages: number(count),
-        term_matches: vec![0; job.terms.len()],
+        term_matches: vec![0; job.texts().count()],
         dropped: source.dropped(),
         ..Report::default()
     };
@@ -87,7 +88,7 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
         });
         match edited {
             Ok((edits, view)) => {
-                note_unchecked(&mut report, page, &view);
+                note_unchecked(&mut report.not_checked, page, &view);
                 if tree.as_ref().is_ok_and(|t| t.has_undrawn) {
                     report.pages_with_missing_content.push(page);
                 }
@@ -105,7 +106,7 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
             }
             Err(_) if job.flatten => {
                 let view = original.page(index, &none);
-                note_unchecked(&mut report, page, &view);
+                note_unchecked(&mut report.not_checked, page, &view);
                 let picture = flatten::page(&original, index, &view, &terms, &areas)
                     .map_err(|reason| Refusal::Page { page, reason })?;
                 add(&mut report.term_matches, &picture.term_matches);
@@ -115,6 +116,11 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
             }
             Err(reason) => return Err(Refusal::Page { page, reason }),
         }
+    }
+
+    report.found_matches = report.term_matches.split_off(job.terms.len());
+    if report.found_matches.contains(&0) {
+        return Err(Refusal::FindingMissing);
     }
 
     let bytes = assemble::finished(&source, &trees, outputs)?;
@@ -140,11 +146,23 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
     Ok((bytes, report))
 }
 
+/// Returns the text of a document and what else a scan needs to know about it.
+///
+/// Reads the pages in the same way as [`redact`], so that whatever is found in
+/// a passage can also be removed. Parts that redaction always drops, such as
+/// metadata, are only returned as hints.
+///
+/// # Errors
+/// Returns why the document could not be read.
+pub fn contents(input: &[u8]) -> Result<Contents> {
+    passages::read(input)
+}
+
 /// Searches a document for anything `job` says should not be there.
 ///
 /// # Errors
 /// Returns why the document could not be searched.
-pub fn verify(input: &[u8], job: &Job) -> Result<Findings> {
+pub fn verify(input: &[u8], job: &Job) -> Result<Leftovers> {
     verify::check(input, job)
 }
 
@@ -159,12 +177,12 @@ fn check_areas(job: &Job, pages: usize) -> Result<()> {
     if valid { Ok(()) } else { Err(Refusal::BadJob) }
 }
 
-fn note_unchecked(report: &mut Report, page: u32, view: &PageView) {
+pub(crate) fn note_unchecked(not_checked: &mut NotChecked, page: u32, view: &PageView) {
     if view.images > 0 {
-        report.not_checked.pages_with_images.push(page);
+        not_checked.pages_with_images.push(page);
     }
     if view.has_unreadable_text() {
-        report.not_checked.pages_with_unreadable_text.push(page);
+        not_checked.pages_with_unreadable_text.push(page);
     }
 }
 

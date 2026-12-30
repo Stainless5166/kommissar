@@ -5,16 +5,24 @@
 //! order it was drawn, and in the order it appears on the page.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 
+use aho_corasick::AhoCorasick;
+use kommissar_model::Refusal;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::analyse::Glyph;
-use crate::number;
+use crate::{Result, number};
 
 /// Shortest term, in characters, that is looked for in data.
 const SHORTEST_IN_DATA: usize = 4;
 
-pub(crate) struct Terms(Vec<Vec<char>>);
+pub(crate) struct Terms {
+    /// In simplified form. Can be empty.
+    texts: Vec<String>,
+    /// Finds all terms at once. Its patterns are the terms, by index.
+    search: AhoCorasick,
+}
 
 pub(crate) struct Matches {
     /// Matches per term.
@@ -24,74 +32,68 @@ pub(crate) struct Matches {
 }
 
 impl Terms {
-    pub fn new(terms: &[String]) -> Self {
-        Self(terms.iter().map(|t| simplify(t).collect()).collect())
+    pub fn new<'a>(terms: impl IntoIterator<Item = &'a str>) -> Result<Self> {
+        let texts: Vec<String> = terms.into_iter().map(|t| simplify(t).collect()).collect();
+        // Fails only if there are far too many.
+        let search = AhoCorasick::new(&texts).map_err(|_| Refusal::TooLarge)?;
+        Ok(Self { texts, search })
     }
 
     /// Whether there is nothing to look for.
     pub fn is_empty(&self) -> bool {
-        self.0.iter().all(Vec::is_empty)
+        self.texts.iter().all(String::is_empty)
     }
 
     pub fn find(&self, glyphs: &[Glyph], skip: impl Fn(usize) -> bool) -> Matches {
-        let mut result = Matches {
-            counts: vec![0; self.0.len()],
-            matched: vec![false; glyphs.len()],
-        };
         let drawn: Vec<usize> = (0..glyphs.len()).filter(|i| !skip(*i)).collect();
-        let visual = reading_order(glyphs, &drawn);
-        let orders = [characters(glyphs, &drawn), characters(glyphs, &visual)];
-        for (term, count) in self.0.iter().zip(&mut result.counts) {
-            let mut found: Vec<Vec<usize>> = Vec::new();
-            for text in &orders {
-                for start in occurrences(text, term) {
-                    let mut owners: Vec<usize> = text[start..start + term.len()]
-                        .iter()
-                        .map(|(_, i)| *i)
-                        .collect();
-                    owners.sort_unstable();
-                    owners.dedup();
-                    found.push(owners);
-                }
-            }
-            found.sort();
-            found.dedup();
-            *count = number(found.len());
-            for index in found.into_iter().flatten() {
-                result.matched[index] = true;
+        let visual = lines(glyphs, &drawn).concat();
+        let mut found: Vec<Vec<Vec<usize>>> = vec![Vec::new(); self.texts.len()];
+        for order in [&drawn, &visual] {
+            let (text, owners) = characters(glyphs, order);
+            for (term, range) in self.occurrences(&text) {
+                let mut owners = owners[range].to_vec();
+                owners.sort_unstable();
+                owners.dedup();
+                found[term].push(owners);
             }
         }
-        result
+        let mut matched = vec![false; glyphs.len()];
+        let mut count = |found: &mut Vec<Vec<usize>>| {
+            found.sort();
+            found.dedup();
+            found.iter().flatten().for_each(|i| matched[*i] = true);
+            number(found.len())
+        };
+        let counts = found.iter_mut().map(&mut count).collect();
+        Matches { counts, matched }
     }
 
     /// Whether data contains a term. Very short terms are ignored, because
     /// they occur everywhere by chance.
     pub fn occur_in(&self, data: &str) -> bool {
-        let text: Vec<(char, usize)> = simplify(data).map(|c| (c, 0)).collect();
-        let mut terms = self.0.iter().filter(|t| t.len() >= SHORTEST_IN_DATA);
-        terms.any(|t| occurrences(&text, t).next().is_some())
+        let text: String = simplify(data).collect();
+        let long = |term: usize| self.texts[term].chars().count() >= SHORTEST_IN_DATA;
+        self.occurrences(&text).any(|(term, _)| long(term))
     }
 
     /// Whether a piece of text has a term as one of its words.
     pub fn is_word_in(&self, text: &str) -> bool {
         !text.chars().any(char::is_control)
             && text.split(|c: char| !c.is_alphanumeric()).any(|word| {
-                let word: Vec<char> = simplify(word).collect();
-                !word.is_empty() && self.0.contains(&word)
+                let word: String = simplify(word).collect();
+                !word.is_empty() && self.texts.contains(&word)
             })
     }
-}
 
-/// Start of every occurrence of `term`.
-fn occurrences<'a>(
-    text: &'a [(char, usize)],
-    term: &'a [char],
-) -> impl Iterator<Item = usize> + 'a {
-    // `windows` does not accept a length of zero.
-    let windows = text.windows(term.len().max(1)).enumerate();
-    windows
-        .filter(move |(_, w)| !term.is_empty() && w.iter().map(|(c, _)| c).eq(term))
-        .map(|(start, _)| start)
+    /// Every occurrence of every term in simplified text, overlapping or not.
+    fn occurrences<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> impl Iterator<Item = (usize, Range<usize>)> + 'a {
+        let all = self.search.find_overlapping_iter(text);
+        all.filter(|m| !m.is_empty())
+            .map(|m| (m.pattern().as_usize(), m.range()))
+    }
 }
 
 /// Lower case, without accents, spaces, hyphens or ligatures.
@@ -111,18 +113,19 @@ fn simplify(text: &str) -> impl Iterator<Item = char> + '_ {
         .map(quote)
 }
 
-/// The simplified characters of the glyphs in `order`, each with its glyph.
-fn characters(glyphs: &[Glyph], order: &[usize]) -> Vec<(char, usize)> {
-    let texts = order
-        .iter()
-        .filter_map(|i| Some((*i, glyphs[*i].text.as_deref()?)));
-    texts
-        .flat_map(|(i, text)| simplify(text).map(move |c| (c, i)))
-        .collect()
+/// The simplified text of the glyphs in `order`, and the glyph of every byte.
+fn characters(glyphs: &[Glyph], order: &[usize]) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let mut owners = Vec::new();
+    for &index in order {
+        text.extend(simplify(glyphs[index].text.as_deref().unwrap_or("")));
+        owners.resize(text.len(), index);
+    }
+    (text, owners)
 }
 
 /// Sorts glyphs into lines, and lines into reading order.
-fn reading_order(glyphs: &[Glyph], indices: &[usize]) -> Vec<usize> {
+pub(crate) fn lines(glyphs: &[Glyph], indices: &[usize]) -> Vec<Vec<usize>> {
     struct Placed {
         index: usize,
         angle: i64,
@@ -153,7 +156,7 @@ fn reading_order(glyphs: &[Glyph], indices: &[usize]) -> Vec<usize> {
         .collect();
     let by = |a: f64, b: f64| a.partial_cmp(&b).unwrap_or(Ordering::Equal);
     placed.sort_by(|a, b| a.angle.cmp(&b.angle).then(by(a.across, b.across)));
-    let mut order = Vec::with_capacity(placed.len());
+    let mut lines = Vec::new();
     let mut rest = placed.as_mut_slice();
     while let Some(first) = rest.first() {
         // Characters belong to one line while each sits close to the last.
@@ -167,10 +170,10 @@ fn reading_order(glyphs: &[Glyph], indices: &[usize]) -> Vec<usize> {
         }
         let (line, after) = rest.split_at_mut(end);
         line.sort_by(|a, b| by(a.along, b.along));
-        order.extend(line.iter().map(|p| p.index));
+        lines.push(line.iter().map(|p| p.index).collect());
         rest = after;
     }
-    order
+    lines
 }
 
 #[cfg(test)]
@@ -196,7 +199,7 @@ mod tests {
     }
 
     fn count(term: &str, glyphs: &[Glyph]) -> u32 {
-        Terms::new(&[term.into()]).find(glyphs, |_| false).counts[0]
+        Terms::new([term]).unwrap().find(glyphs, |_| false).counts[0]
     }
 
     #[test]
