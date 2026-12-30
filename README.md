@@ -5,8 +5,8 @@ Kommissar finds personal data in PDF, OpenDocument, Microsoft Office and CSV
 files, and produces a verified clean copy. It works entirely offline and is
 designed for KDE Plasma 6.
 
-**Status:** early development. The application starts its sandboxed engine, but
-cannot open documents yet.
+**Status:** early development. The command line can redact PDFs; the application
+starts its sandboxed engine, but cannot open documents yet.
 
 - [v1 roadmap and goals](ROADMAP.md)
 - [Architecture and tooling](docs/ARCHITECTURE.md)
@@ -22,6 +22,18 @@ cmake --preset release
 cmake --build --preset release
 ./build/release/bin/kommissar-gui
 ```
+
+## Redacting a PDF
+
+```
+kommissar redact letter.pdf -o clean.pdf --term "Zebedee Quill" --area 1:50,60,200,90
+kommissar verify clean.pdf --term "Zebedee Quill"
+```
+
+The program is `build/release/bin/kommissar`. It removes the text you name; it
+does not find personal data by itself yet. Text inside images is not found
+either: the report lists the pages to look at. Do not rely on it for real
+documents before v1.0 without checking the result yourself.
 
 ## Checking a change
 

@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+command-fds.workspace = true
+kommissar-model.workspace = true
+kommissar-pdf.workspace = true
 landlock.workspace = true
 libc.workspace = true
 seccompiler.workspace = true

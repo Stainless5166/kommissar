@@ -1,0 +1,22 @@
+[package]
+name = "kommissar-pdf"
+description = "Finds and removes text, images and artwork in PDF files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hayro.workspace = true
+hayro-interpret.workspace = true
+kommissar-model.workspace = true
+lopdf.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+kommissar-testdocs.workspace = true
+
+[lints]
+workspace = true

@@ -6,6 +6,7 @@
 
 use std::io::{self, Read, Write};
 
+use kommissar_model::{Findings, Job, Refusal, Report};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Version of the protocol. Both sides must use the same one.
@@ -15,7 +16,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_MESSAGE: u32 = 1024 * 1024;
 
 /// A request to the worker.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     /// Chosen by the caller and repeated in the response.
     pub id: u32,
@@ -25,7 +26,7 @@ pub struct Request {
 }
 
 /// The operations a worker can be asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Call {
     /// Must be the first request on every connection.
@@ -33,6 +34,25 @@ pub enum Call {
         /// The caller's [`PROTOCOL_VERSION`].
         protocol: u32,
     },
+    /// Redacts the first file and writes the result to the second one.
+    /// Answered with a [`Report`].
+    Redact(Job),
+    /// Searches the first file for what the job describes. Answered with
+    /// [`Findings`].
+    Verify(Job),
+}
+
+/// Every possible result, as sent by the worker. The caller knows from its
+/// request which one to expect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    /// To [`Call::Hello`].
+    Hello(Hello),
+    /// To [`Call::Redact`].
+    Report(Report),
+    /// To [`Call::Verify`].
+    Findings(Findings),
 }
 
 /// The worker's answer to one request.
@@ -64,6 +84,10 @@ pub enum ErrorCode {
     UnsupportedProtocol,
     /// The connection did not start with `hello`, or repeated it.
     UnexpectedRequest,
+    /// The worker was started without the files it needs, or cannot use them.
+    File,
+    /// The document was read, but is not acceptable.
+    Refused(Refusal),
 }
 
 /// Answer to [`Call::Hello`].
@@ -76,7 +100,7 @@ pub struct Hello {
     /// Restrictions active in the worker. A worker that cannot apply all of
     /// them exits instead of answering.
     pub sandbox: Vec<String>,
-    /// File formats this worker supports. Empty until M1.
+    /// File formats this worker supports.
     pub formats: Vec<String>,
 }
 
@@ -195,6 +219,15 @@ mod tests {
         ));
         check::<Response<Hello>>(include_str!(
             "../../../protocol/examples/error-response.json"
+        ));
+        check::<Request>(include_str!(
+            "../../../protocol/examples/redact-request.json"
+        ));
+        check::<Response<Report>>(include_str!(
+            "../../../protocol/examples/redact-response.json"
+        ));
+        check::<Response<Report>>(include_str!(
+            "../../../protocol/examples/refused-response.json"
         ));
     }
 }

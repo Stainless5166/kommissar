@@ -84,6 +84,9 @@ rather than relying on a library's.
 - Verification step and full rewrite of the output
 - `kommissar redact` and `kommissar verify` commands
 
+**Progress:** the engine and both commands are built, including flattening.
+Still to do: the page viewer with selection and boxes, PDFium in CI, and fuzzing.
+
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
 independent PDF readers (Poppler, PDFium and MuPDF), and the
 [MuPDF comparison](tools/mupdf-compare/README.md) passes on the agreed test set.

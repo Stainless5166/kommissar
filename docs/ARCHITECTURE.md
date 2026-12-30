@@ -65,8 +65,9 @@ codes, so document text cannot reach a log through them. The example messages in
 `protocol/examples` are read by both the Rust and the C++ tests, which keeps the
 two implementations in step.
 
-Version 1 has only `hello`. Planned requests: `open`, `render`, `detect`,
-`redact`, `verify`, `cancel`.
+Requests so far: `hello`, `redact` and `verify`. Planned: `open`, `render`,
+`detect`. To cancel, the parent stops the worker. Documents are passed as
+descriptors 3 (input) and 4 (output), announced by `kommissar worker --files N`.
 
 The system-call list depends on the C library, not only on our code: a newer
 glibc needed one more call than an older one. Test on the newest distribution,
@@ -89,35 +90,58 @@ numbers of matches for the same file.
 
 ### PDF redaction
 
-1. `hayro-interpret` runs the page and reports every glyph with its character
-   code, Unicode text and position, including invisible text.
-2. Findings and drawn boxes select glyphs to remove.
-3. `lopdf` decodes the same content, and each text instruction is matched to the
-   reported glyphs in order. Any disagreement in count or character code stops
-   the redaction of that page.
-4. Selected glyphs are deleted and replaced by an equal amount of spacing, so
-   the remaining text does not move.
-5. Nested content used in several places is copied before it is changed, so that
-   only the intended use is affected.
-6. Images under a box are decoded, erased and re-encoded.
-7. The document is written as a new file with unused objects dropped.
+The output is a new document that takes over only what is needed, so anything
+unexpected is left behind instead of having to be found.
 
-If step 3 or 6 cannot be done with confidence, the page is refused or flattened
-to a picture. It is never exported partly redacted.
+1. `lopdf` reads each page into a tree of drawing instructions. Each use of
+   nested content gets its own copy, so one use can change without the others.
+   What form fields and annotations show becomes ordinary page content.
+2. A scratch copy is written in which every text and image instruction has a
+   numbered tag. `hayro-interpret` draws it and reports every character, visible
+   or not, with its tag, code, meaning and position. No guessing by order is needed.
+3. The characters must match the bytes of their instruction, and the page as a
+   whole must match a reading of the original file. Any difference stops the page.
+4. Terms are searched for twice: in drawing order and in reading order. Case,
+   accents, spaces, hyphens and line breaks are ignored.
+5. Removed characters are replaced by a gap of the same width. Image pixels under
+   an area are erased and the image is stored again. Drawings that reach into an
+   area are removed; plain rectangles and straight lines, such as borders and
+   backgrounds, only if they lie completely inside it.
+6. Content of layers that are switched off is dropped, as are metadata,
+   attachments, scripts, bookmarks, links and accessibility structure. The report
+   says which of them were present.
+7. The new document is written, with a new root and only what it refers to.
+
+If any step cannot be done with confidence, the page is refused or, with
+`--flatten`, replaced by a picture. It is never exported partly redacted.
+
+Known limits:
+
+- Encrypted files are refused, including those that open without a password.
+- Form fields without a stored drawing are left out, and reported.
+- An embedded font still shows which letters the document used, and its name is
+  not inspected.
+- The width of a gap can hint at what was removed.
+- Text whose meaning the file does not give, and text in images, is reported as
+  not checked.
 
 ### Verification
 
-A redaction is accepted only if, after a full rewrite:
+A redaction is accepted only if:
 
-- detection run again finds none of the accepted findings;
+- every character that was not removed is still exactly where it was;
+- a new search of the pages finds no term, and no text in the areas;
 - a structural pass using `hayro-syntax`, a different parser from the one that
-  wrote the file, walks every string and decompressed stream without finding a
-  removed value;
-- no earlier revision, attachment or metadata that should be gone remains.
+  wrote the file, finds no term in any string, name or decompressed stream;
+- the file has one revision and none of the parts that are always dropped.
+
+The worker checks this before it answers. The command line then has a second
+worker, which never saw the original, check the finished file on disk, and only
+then gives it its final name. The desktop application must do the same.
 
 The redactor and verifier share `hayro`'s font handling, so a mistake there could
-hide from both. CI therefore also reads the output with Poppler, PDFium and
-MuPDF, run as external programs.
+hide from both. The tests therefore also read results with Poppler and MuPDF,
+run as external programs. PDFium has only been used by hand so far.
 
 ### MuPDF comparison
 
@@ -128,17 +152,16 @@ never linked, bundled or a build requirement for the product.
 
 ## Layout
 
-Present now: `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
+Present now: `kommissar-model`, `kommissar-pdf`, `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
 `protocol`, `ci` and `tools`. The rest is planned.
 
 ```
 crates/
-  kommissar-model/      spans, findings, policies
+  kommissar-model/      jobs, reports; later spans, findings, policies
   kommissar-detect/     patterns, context, names
   kommissar-pdf/        PDF reading, redaction, rendering
   kommissar-package/    shared ZIP+XML layer; ODF and OOXML
   kommissar-tabular/    CSV and TSV
-  kommissar-verify/     independent output checks
   kommissar-engine/     sandboxed worker and protocol (library)
   kommissar-cli/        builds the `kommissar` binary
   kommissar-testdocs/   generators for synthetic documents
