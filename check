@@ -59,8 +59,7 @@ app_checks() {
     local files sources cmake="$build/cmake"
     mapfile -t files < <(find app -name '*.cpp' -o -name '*.h')
     mapfile -t sources < <(find "$PWD/app" -name '*.cpp')
-    step "app: configure"        cmake -G Ninja -S . -B "$cmake" \
-        -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+    step "app: configure"        cmake --preset dev -B "$cmake"
     step "app: build"            cmake --build "$cmake"
     step "app: format"           clang-format --dry-run --Werror "${files[@]}"
     step "app: tests"            ctest --test-dir "$cmake" --output-on-failure --no-tests=error

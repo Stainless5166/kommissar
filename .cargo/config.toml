@@ -1,0 +1,9 @@
+# Clang and LLD link everything, as in the C++ build (see CMakePresets.json).
+[target.'cfg(target_os = "linux")']
+linker = "clang"
+rustflags = ["-Clink-arg=-fuse-ld=lld"]
+
+[env]
+CC = "clang"
+CXX = "clang++"
+AR = "llvm-ar"

@@ -39,8 +39,9 @@ Why processes instead of an in-process bridge (`cxx` or `cxx-qt`):
    rendered pixels and text positions.
 2. The parent opens files and passes **file descriptors**. The worker never sees paths.
 3. The worker locks itself down before reading any input: Landlock for files,
-   seccomp for system calls (no sockets), and memory and CPU limits. If this
-   fails, it exits.
+   seccomp for system calls (no sockets, no new programs, no executable
+   memory), and a memory limit. If this fails, it exits. Runaway processing time
+   is handled by the parent, which stops a worker that does not answer.
 4. The parent writes the final file atomically, and only after verification passes.
 5. Document text never appears in logs, crash reports or error messages.
 
@@ -59,9 +60,17 @@ carries only the parsers and system-call permissions it needs. To keep that open
 ### Protocol
 
 Length-prefixed JSON messages over stdin and stdout, starting with a version
-handshake. Page images travel through shared memory (`memfd`). Rust types are
-the source of truth and generate a JSON Schema; C++ tests validate against it.
-Core requests: `open`, `render`, `detect`, `redact`, `verify`, `cancel`.
+handshake. Page images travel through shared memory (`memfd`). Errors are fixed
+codes, so document text cannot reach a log through them. The example messages in
+`protocol/examples` are read by both the Rust and the C++ tests, which keeps the
+two implementations in step.
+
+Version 1 has only `hello`. Planned requests: `open`, `render`, `detect`,
+`redact`, `verify`, `cancel`.
+
+The system-call list depends on the C library, not only on our code: a newer
+glibc needed one more call than an older one. Test on the newest distribution,
+not just the oldest.
 
 ### Detection
 
@@ -117,7 +126,10 @@ with MuPDF and compares text and appearance with Kommissar's result. It calls th
 system's `mutool` program and is outside the main Cargo workspace, so MuPDF is
 never linked, bundled or a build requirement for the product.
 
-## Planned layout
+## Layout
+
+Present now: `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
+`protocol`, `ci` and `tools`. The rest is planned.
 
 ```
 crates/
@@ -129,9 +141,11 @@ crates/
   kommissar-verify/     independent output checks
   kommissar-engine/     sandboxed worker and protocol (library)
   kommissar-cli/        builds the `kommissar` binary
+  kommissar-testdocs/   generators for synthetic documents
 app/                    C++ and QML application, builds `kommissar-gui`
 profiles/               GDPR and health profiles (TOML)
-tests/corpus/           generators for synthetic documents
+protocol/examples/      messages shared by the Rust and C++ tests
+ci/                     development and CI container
 tools/mupdf-compare/    test-only comparison with MuPDF (exists now)
 packaging/              Flatpak manifest, desktop and AppStream files
 ```
@@ -151,21 +165,27 @@ Office and ODF test files are generated during the test run, not committed.
 | Pattern matching | `regex`, `aho-corasick` | Linear-time matching, so no regex denial of service |
 | Identifier validation | `phonenumber`, `iban_validate`, `nhs-number` | |
 | Name detection | `ort` (ONNX Runtime) with `tokenizers` | Pre-1.0: pin exactly. `gline-rs` pins an older `ort` and enables HTTP in `tokenizers`, so call `ort` directly |
-| Sandbox | `landlock`, `seccompiler` | Confirm behaviour inside Flatpak during M0 |
+| Sandbox | `landlock`, `seccompiler` | All sandbox tests also pass inside Flatpak (checked by hand with 1.14) |
+
+### Toolchain
+
+LLVM is used throughout: Clang for C++, LLD to link both languages, and rustc,
+which is itself built on LLVM. It is set in `CMakePresets.json` and
+`.cargo/config.toml`. The C++ standard library is GNU `libstdc++`, because Qt and
+KDE Frameworks are built against it and LLVM's `libc++` is not compatible.
 
 ### Application (C++)
 
 | Need | Choice |
 |---|---|
 | Language and UI | C++20, Qt 6, QML, Kirigami |
-| Build | CMake with Extra CMake Modules; Corrosion to drive Cargo |
-| KDE Frameworks | KCoreAddons, KI18n, KConfig, KCrash, KNotifications |
+| Build | CMake 3.29 with Extra CMake Modules and Ninja; Corrosion to drive Cargo |
+| KDE Frameworks | KCoreAddons, KI18n; Kirigami from QML. KConfig and KNotifications when needed. Not KCrash, because its reports could contain document text |
 | File access | XDG desktop portals |
 | Dolphin | Service menu file first; a compiled plugin only if needed |
 
-Proposed minimum: Qt 6.8 and KDE Frameworks 6.20, to be confirmed in M0.
-Development and CI use the KDE Flatpak SDK or a current distribution container,
-because older long-term-support releases do not carry KDE Frameworks 6.
+Declared minimum: Qt 6.8 and KDE Frameworks 6.20. CI tests Qt 6.10 and Frameworks
+6.24 on Ubuntu 26.04 (`ci/Containerfile`); older versions are untested.
 
 ### Quality
 
@@ -177,7 +197,7 @@ because older long-term-support releases do not carry KDE Frameworks 6.
 | Lints | `clippy`, `rustfmt`, `clang-tidy`, `clang-format`, `qmllint` |
 | Memory checks | AddressSanitizer and UBSan builds of the C++ code |
 | PDF compatibility | `tools/mupdf-compare`, plus Poppler and PDFium |
-| Supply chain | `cargo-deny`, `cargo-auditable`, REUSE licence headers |
+| Supply chain | `cargo-deny`, REUSE licence data; `cargo-auditable` for releases |
 | One command | `check` runs every linter, analyser and test for both languages and gives one pass or fail, locally and in CI |
 | CI | GitHub Actions |
 

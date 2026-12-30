@@ -1,3 +1,5 @@
+#include "workerclient.h"
+
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -22,13 +24,23 @@ class WindowTest : public QObject {
         return item != nullptr && item->isVisible();
     }
 
+    /** Saves a picture if KOMMISSAR_SCREENSHOTS names a directory. */
+    static void saveScreenshot(QQuickWindow *window, const QString &name)
+    {
+        const QString directory = qEnvironmentVariable("KOMMISSAR_SCREENSHOTS");
+        if (!directory.isEmpty()) {
+            QTest::qWait(500);
+            QVERIFY(window->grabWindow().save(directory + u'/' + name + u".png"_s));
+        }
+    }
+
 private Q_SLOTS:
     void initTestCase()
     {
         QQuickStyle::setStyle(u"org.kde.desktop"_s);
     }
 
-    void showsTheEngineReply()
+    void showsTheEngineState()
     {
         // The window looks for the engine next to the program, which for this
         // test is the same build/bin directory.
@@ -51,11 +63,19 @@ private Q_SLOTS:
         QVERIFY(!isShown(window, u"failedMessage"_s));
         QCOMPARE(warnings, QStringList());
 
-        const QString screenshot = qEnvironmentVariable("KOMMISSAR_SCREENSHOT");
-        if (!screenshot.isEmpty()) {
-            QTest::qWait(500);
-            QVERIFY(window->grabWindow().save(screenshot));
-        }
+        saveScreenshot(window, u"ready"_s);
+
+        auto *worker = window->property("worker").value<WorkerClient *>();
+        QVERIFY(worker);
+        worker->start(u"/nonexistent/kommissar"_s);
+        QTRY_VERIFY(isShown(window, u"failedMessage"_s));
+        QVERIFY(!isShown(window, u"readyMessage"_s));
+        saveScreenshot(window, u"failed"_s);
+
+        // What the "Try Again" button does.
+        worker->start();
+        QTRY_VERIFY(isShown(window, u"readyMessage"_s));
+        QCOMPARE(warnings, QStringList());
     }
 };
 

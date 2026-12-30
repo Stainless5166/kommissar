@@ -11,9 +11,9 @@ RUN tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/bin --strip-components=1 --wil
  && rm /tmp/cargo-deny.tar.gz \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      build-essential ca-certificates git ninja-build cmake extra-cmake-modules corrosion \
+      ca-certificates git ninja-build cmake extra-cmake-modules corrosion \
       cargo rustc rust-clippy rustfmt \
-      clang clang-format clang-tidy \
+      clang clang-format clang-tidy lld llvm \
       qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools \
       libkf6coreaddons-dev libkf6i18n-dev \
       qml6-module-org-kde-kirigami qml6-module-org-kde-desktop \

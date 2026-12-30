@@ -60,7 +60,7 @@ and the interface and reports must not suggest that it does.
 Each milestone ends in something that runs. The order puts PDF first and
 proves safety before breadth.
 
-### M0: Foundations
+### M0: Foundations (done)
 - Cargo workspace and CMake project; one command builds both
 - Engine protocol, version 1, and a C++ window that talks to a Rust worker
 - A single `check` command for all tests, lints, licence and vulnerability checks

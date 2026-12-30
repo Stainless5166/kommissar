@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 3.29)
 
 project(kommissar VERSION 0.1.0 LANGUAGES CXX)
 
@@ -35,6 +35,9 @@ corrosion_import_crate(MANIFEST_PATH Cargo.toml CRATES kommissar-cli LOCKED)
 corrosion_set_env_vars(kommissar "CARGO_TERM_COLOR=never")
 set_target_properties(kommissar PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 install(PROGRAMS "$<TARGET_FILE:kommissar>" DESTINATION ${KDE_INSTALL_BINDIR})
+
+# Resolve every symbol at startup, so that the lookup tables become read-only.
+add_link_options(LINKER:-z,relro,-z,now)
 
 add_subdirectory(app)
 
