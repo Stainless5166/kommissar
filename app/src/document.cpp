@@ -38,17 +38,6 @@ QList<int> pagesOf(const QJsonArray &areas)
     return pages;
 }
 
-QJsonArray joined(const QJsonArray &places)
-{
-    QJsonArray areas;
-    for (const QJsonValue place : places) {
-        for (const QJsonValue area : place.toArray()) {
-            areas.append(area);
-        }
-    }
-    return areas;
-}
-
 /** A text from the document on one line, as the engine marks line breaks. */
 QString oneLine(const QString &text)
 {
@@ -110,11 +99,11 @@ void Document::close()
     m_pages.clear();
     m_scanning = false;
     m_warnings.clear();
-    m_findings = {};
+    m_targets.clear();
+    m_groups.clear();
+    m_boxes = {};
     m_hidden = {};
-    m_accepted.clear();
     m_removeUnseenText = true;
-    m_additions.clear();
     m_drawQueue.clear();
     m_drawing = false;
     m_cleaning = false;
@@ -123,7 +112,6 @@ void Document::close()
     Q_EMIT stateChanged();
     Q_EMIT scanningChanged();
     Q_EMIT cleaningChanged();
-    Q_EMIT acceptedChanged();
     updateItems();
 }
 
@@ -173,9 +161,37 @@ void Document::fail(const QString &text)
 
 void Document::readScan(const QJsonObject &scan)
 {
-    m_findings = scan["findings"_L1].toArray();
     m_hidden = scan["hidden"_L1].toArray();
-    m_accepted.fill(true, m_findings.size());
+    // What the user typed while the scan ran is already there.
+    const int first = static_cast<int>(m_targets.size());
+    const QJsonArray findings = scan["findings"_L1].toArray();
+    for (const QJsonValue finding : findings) {
+        Target target;
+        target.text = finding["text"_L1].toString();
+        target.kind = finding["kind"_L1].toString();
+        for (const QJsonValue place : finding["places"_L1].toArray()) {
+            target.places.append(place.toArray());
+        }
+        // Everything that is found goes, unless the user says otherwise.
+        target.ticked.fill(true, target.places.size());
+        m_targets.append(target);
+    }
+    for (const QJsonValue entity : scan["entities"_L1].toArray()) {
+        Group group;
+        group.name = entity["name"_L1].toString();
+        for (const QJsonValue name : entity["shared_by"_L1].toArray()) {
+            group.sharedBy.append(name.toString());
+        }
+        for (const QJsonValue finding : entity["findings"_L1].toArray()) {
+            const int index = finding.toInt(-1);
+            if (index >= 0 && index < findings.size()) {
+                group.targets.append(first + index);
+            }
+        }
+        if (!group.targets.isEmpty()) {
+            m_groups.append(group);
+        }
+    }
 
     const QJsonArray notRun = scan["not_run"_L1].toArray();
     if (notRun.contains(u"language"_s)) {
@@ -194,53 +210,205 @@ void Document::readScan(const QJsonObject &scan)
             "@info %2 list of page numbers", "Text in pictures cannot be read yet. Please look at page %2.",
             "Text in pictures cannot be read yet. Please look at pages %2.", pictures.size(), Texts::pages(pictures));
     }
-    Q_EMIT acceptedChanged();
     updateItems();
+}
+
+QList<int> Document::targetsOf(const Row &row) const
+{
+    switch (row.kind) {
+    case Row::Kind::Group:
+        return m_groups.at(row.index).targets;
+    case Row::Kind::Target:
+    case Row::Kind::Place:
+        return {row.index};
+    case Row::Kind::Box:
+    case Row::Kind::Hidden:
+        break;
+    }
+    return {};
+}
+
+Qt::CheckState Document::tickOf(const Row &row) const
+{
+    int ticked = 0;
+    int all = 0;
+    if (row.kind == Row::Kind::Place) {
+        return m_targets.at(row.index).ticked.at(row.place) ? Qt::Checked : Qt::Unchecked;
+    }
+    for (const int index : targetsOf(row)) {
+        const QList<bool> &places = m_targets.at(index).ticked;
+        ticked += static_cast<int>(places.count(true));
+        all += static_cast<int>(places.size());
+    }
+    if (ticked == 0) {
+        return Qt::Unchecked;
+    }
+    return ticked == all ? Qt::Checked : Qt::PartiallyChecked;
+}
+
+void Document::updateTicks()
+{
+    QList<int> ticks;
+    for (const Row &row : std::as_const(m_rows)) {
+        ticks.append(tickOf(row));
+    }
+    m_ticks = ticks;
+    Q_EMIT ticksChanged();
+}
+
+namespace {
+
+/** The common entries of all items. */
+QVariantMap listItem(const QString &section, const QString &title, const QStringList &details, const QJsonArray &areas)
+{
+    const QList<int> pages = pagesOf(areas);
+    QStringList all = details;
+    if (!pages.isEmpty()) {
+        all << i18ncp("@info %2 list of page numbers", "page %2", "pages %2", pages.size(), Texts::pages(pages));
+    }
+    all.removeAll(QString());
+    return {
+        {u"section"_s, section},
+        {u"title"_s, title},
+        {u"details"_s, all.join(i18nc("separator between kind and place", " · "))},
+        {u"page"_s, pages.isEmpty() ? 0 : pages.constFirst()},
+        {u"top"_s, areas.isEmpty() ? 0.0 : areas.first()["y0"_L1].toDouble()},
+        {u"depth"_s, 0},
+        {u"tickable"_s, false},
+        {u"removable"_s, false},
+        {u"expandable"_s, false},
+        {u"expanded"_s, false},
+        {u"part"_s, -1},
+    };
+}
+
+/** Which characters stay, counted as the engine does. */
+QJsonArray keptCharacters(const QString &text, Document::Part part)
+{
+    QJsonArray initials;
+    bool inWord = false;
+    int index = 0;
+    const QList<uint> characters = text.toUcs4();
+    for (const uint character : characters) {
+        const bool belongs = QChar::isLetterOrNumber(character) || QChar::isMark(character);
+        if (belongs && !inWord) {
+            initials.append(index);
+        }
+        inWord = belongs;
+        ++index;
+    }
+    switch (part) {
+    case Document::Part::Initials:
+        return initials;
+    case Document::Part::LastInitial:
+        return initials.isEmpty() ? QJsonArray() : QJsonArray{initials.last()};
+    case Document::Part::Nothing:
+        break;
+    }
+    return {};
+}
+
+}
+
+void Document::addTarget(int index, const QString &section, int depth)
+{
+    const Target &target = m_targets.at(index);
+    QJsonArray areas;
+    for (const QJsonArray &place : target.places) {
+        for (const QJsonValue area : place) {
+            areas.append(area);
+        }
+    }
+    QStringList details;
+    if (!target.typed) {
+        details << Texts::kind(target.kind);
+    }
+    if (target.places.isEmpty()) {
+        details << i18nc("@info", "Not on the pages");
+    } else if (target.typed || target.places.size() > 1) {
+        details << i18ncp("@info", "Found once", "Found %1 times", target.places.size());
+    }
+    if (target.part != Part::Nothing) {
+        details << i18nc("@info", "initial stays");
+    }
+    QVariantMap entry = listItem(section, oneLine(target.text), details, areas);
+    entry[u"depth"_s] = depth;
+    entry[u"tickable"_s] = !target.places.isEmpty();
+    entry[u"removable"_s] = target.typed;
+    entry[u"expandable"_s] = target.places.size() > 1;
+    entry[u"expanded"_s] = target.expanded;
+    entry[u"part"_s] = static_cast<int>(target.part);
+    m_items.append(entry);
+    m_rows.append({.kind = Row::Kind::Target, .index = index, .place = 0});
+    if (!target.expanded) {
+        return;
+    }
+    for (int i = 0; i < target.places.size(); ++i) {
+        QVariantMap place = listItem(section, i18nc("@item one of several places of a text", "Place %1", i + 1), {},
+                                     target.places.at(i));
+        place[u"depth"_s] = depth + 1;
+        place[u"tickable"_s] = true;
+        m_items.append(place);
+        m_rows.append({.kind = Row::Kind::Place, .index = index, .place = i});
+    }
 }
 
 void Document::updateItems()
 {
-    const auto item = [](const QString &section, const QString &title, const QString &kind, const QJsonArray &areas) {
-        const QList<int> pages = pagesOf(areas);
-        const QString where = pages.isEmpty()
-            ? QString()
-            : i18ncp("@info %2 list of page numbers", "page %2", "pages %2", pages.size(), Texts::pages(pages));
-        QStringList details{kind, where};
-        details.removeAll(QString());
-        return QVariantMap{
-            {u"section"_s, section},
-            {u"title"_s, title},
-            {u"details"_s, details.join(i18nc("separator between kind and place", " · "))},
-            {u"page"_s, pages.isEmpty() ? 0 : pages.constFirst()},
-            {u"top"_s, areas.isEmpty() ? 0.0 : areas.first()["y0"_L1].toDouble()},
-            {u"finding"_s, -1},
-            {u"removable"_s, false},
-        };
-    };
-
     m_items.clear();
-    for (const Addition &addition : std::as_const(m_additions)) {
-        const QString title =
-            addition.text.isEmpty() ? i18nc("@item a rectangle on a page", "Marked area") : addition.text;
-        const QString count =
-            addition.text.isEmpty() ? QString() : i18ncp("@info", "Found once", "Found %1 times", addition.count);
-        const QString details =
-            !addition.text.isEmpty() && addition.count == 0 ? i18nc("@info", "Not on the pages") : count;
-        QVariantMap entry = item(i18nc("@title:group", "Marked by you"), title, details, addition.areas);
+    m_rows.clear();
+    const QString mine = i18nc("@title:group", "Marked by you");
+    for (int i = 0; i < m_targets.size(); ++i) {
+        if (m_targets.at(i).typed) {
+            addTarget(i, mine, 0);
+        }
+    }
+    for (int i = 0; i < m_boxes.size(); ++i) {
+        QVariantMap entry = listItem(mine, i18nc("@item a rectangle on a page", "Marked area"), {}, {m_boxes.at(i)});
         entry[u"removable"_s] = true;
         m_items.append(entry);
+        m_rows.append({.kind = Row::Kind::Box, .index = i, .place = 0});
     }
-    for (int i = 0; i < m_findings.size(); ++i) {
-        const QJsonValue finding = m_findings.at(i);
-        QVariantMap entry = item(i18nc("@title:group", "Personal data"), oneLine(finding["text"_L1].toString()),
-                                 Texts::kind(finding["kind"_L1].toString()), joined(finding["places"_L1].toArray()));
-        entry[u"finding"_s] = i;
-        m_items.append(entry);
+
+    // Persons and organisations first, then what belongs to none or to several.
+    for (const bool named : {true, false}) {
+        const QString section =
+            named ? i18nc("@title:group", "People and organisations") : i18nc("@title:group", "Personal data");
+        for (int i = 0; i < m_groups.size(); ++i) {
+            const Group &group = m_groups.at(i);
+            if (group.name.isEmpty() == named) {
+                continue;
+            }
+            const bool isShared = !group.sharedBy.isEmpty();
+            if (named || isShared || group.targets.size() > 1) {
+                const QString title =
+                    named ? oneLine(group.name) : oneLine(m_targets.at(group.targets.constFirst()).text);
+                const QString details = isShared
+                    ? i18nc("@info %1 list of names", "Shared by %1",
+                            group.sharedBy.join(i18nc("separator in a list of names", ", ")))
+                    : i18ncp("@info", "%1 detail", "%1 details", group.targets.size());
+                QVariantMap entry = listItem(section, title, {details}, {});
+                entry[u"tickable"_s] = true;
+                entry[u"expandable"_s] = true;
+                entry[u"expanded"_s] = group.expanded;
+                m_items.append(entry);
+                m_rows.append({.kind = Row::Kind::Group, .index = i, .place = 0});
+                if (group.expanded) {
+                    for (const int target : group.targets) {
+                        addTarget(target, section, 1);
+                    }
+                }
+            } else {
+                addTarget(group.targets.constFirst(), section, 0);
+            }
+        }
     }
+
     for (const bool onPages : {true, false}) {
         const QString section =
             onPages ? i18nc("@title:group", "Text you cannot see") : i18nc("@title:group", "Hidden in the file");
-        for (const QJsonValue part : std::as_const(m_hidden)) {
+        for (int i = 0; i < m_hidden.size(); ++i) {
+            const QJsonValue part = m_hidden.at(i);
             if (part["optional"_L1].toBool() != onPages) {
                 continue;
             }
@@ -252,72 +420,168 @@ void Document::updateItems()
             const QString title = label.isEmpty() || text.isEmpty()
                 ? label + text
                 : i18nc("name of a hidden part and its text", "%1: %2", label, text);
-            m_items.append(item(section, title.isEmpty() ? i18nc("@item hidden part without text", "No text") : title,
-                                Texts::hidden(part["kind"_L1].toString()), part["areas"_L1].toArray()));
+            m_items.append(listItem(section,
+                                    title.isEmpty() ? i18nc("@item hidden part without text", "No text") : title,
+                                    {Texts::hidden(part["kind"_L1].toString())}, part["areas"_L1].toArray()));
+            m_rows.append({.kind = Row::Kind::Hidden, .index = i, .place = 0});
         }
     }
+    updateTicks();
     Q_EMIT itemsChanged();
     updateMarks();
 }
 
+bool Document::isProtected(const Target &target, int place) const
+{
+    // The same rules as in the engine: a choice for single places is only
+    // overruled by another one.
+    const auto isPlaced = [](const Target &one) {
+        return one.ticked.contains(true) && one.ticked.contains(false);
+    };
+    const auto isInside = [](const QJsonArray &inner, const QJsonArray &outer) {
+        return std::ranges::all_of(inner, [&outer](const QJsonValue &part) {
+            return std::ranges::any_of(outer, [&part](const QJsonValue &around) {
+                // Characters of one line can differ a little in height.
+                const QRectF whole = rectangle(around).adjusted(-0.5, -0.5, 0.5, 0.5);
+                return around["page"_L1] == part["page"_L1] && whole.contains(rectangle(part));
+            });
+        });
+    };
+    return std::ranges::any_of(m_targets, [&](const Target &other) {
+        if (other.text.size() <= target.text.size() || (isPlaced(target) && !isPlaced(other))) {
+            return false;
+        }
+        for (int i = 0; i < other.places.size(); ++i) {
+            if (!other.ticked.at(i) && isInside(target.places.at(place), other.places.at(i))) {
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
 void Document::updateMarks()
 {
+    // The most exact item for each text and place that is in the list.
+    QHash<int, int> rowOfTarget;
+    QHash<std::pair<int, int>, int> rowOfPlace;
+    QHash<int, int> rowOfBox;
+    QHash<int, int> rowOfHidden;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row &row = m_rows.at(i);
+        switch (row.kind) {
+        case Row::Kind::Group:
+            for (const int target : m_groups.at(row.index).targets) {
+                rowOfTarget.insert(target, i);
+            }
+            break;
+        case Row::Kind::Target:
+            rowOfTarget.insert(row.index, i);
+            break;
+        case Row::Kind::Place:
+            rowOfPlace.insert({row.index, row.place}, i);
+            break;
+        case Row::Kind::Box:
+            rowOfBox.insert(row.index, i);
+            break;
+        case Row::Kind::Hidden:
+            rowOfHidden.insert(row.index, i);
+            break;
+        }
+    }
+
     m_marks.clear();
-    int item = 0;
-    const auto add = [this, &item](Mark::Kind kind, const QJsonArray &areas, const QStringList &lines) {
+    const auto add = [this](Mark::Kind kind, const QJsonArray &areas, int target, int item, const QStringList &lines) {
         for (qsizetype i = 0; i < areas.size(); ++i) {
             const QJsonValue area = areas.at(i);
             // Without a line for each area it is not known which goes where.
             const QString text = lines.size() == areas.size() ? lines.at(i) : QString();
-            m_marks.append(
-                {.kind = kind, .page = area["page"_L1].toInt(), .area = rectangle(area), .item = item, .text = text});
+            m_marks.append({.kind = kind,
+                            .page = area["page"_L1].toInt(),
+                            .area = rectangle(area),
+                            .target = target,
+                            .item = item,
+                            .text = text});
         }
-        ++item;
     };
-    for (const Addition &addition : std::as_const(m_additions)) {
-        add(Mark::Kind::Removed, addition.areas, {});
+    for (int i = 0; i < m_boxes.size(); ++i) {
+        add(Mark::Kind::Removed, {m_boxes.at(i)}, -1, rowOfBox.value(i, -1), {});
     }
-    for (int i = 0; i < m_findings.size(); ++i) {
-        // In a clean copy, what is found is still there.
-        const bool removed = m_accepted.at(i) && m_check == Check::None;
-        add(removed ? Mark::Kind::Removed : Mark::Kind::Kept, joined(m_findings.at(i)["places"_L1].toArray()), {});
-    }
-    // In the same order as the items.
-    for (const bool onPages : {true, false}) {
-        for (const QJsonValue part : std::as_const(m_hidden)) {
-            if (part["optional"_L1].toBool() == onPages) {
-                // Notes and links have an area, but their text is not on the page.
-                const QString text = onPages ? part["text"_L1].toString() : QString();
-                add(Mark::Kind::Hidden, part["areas"_L1].toArray(), text.split(u'\n', Qt::SkipEmptyParts));
-            }
+    for (int i = 0; i < m_targets.size(); ++i) {
+        const Target &target = m_targets.at(i);
+        for (int place = 0; place < target.places.size(); ++place) {
+            // In a clean copy, what is found is still there.
+            const bool removed = target.ticked.at(place) && m_check == Check::None && !isProtected(target, place);
+            const int item = rowOfPlace.value({i, place}, rowOfTarget.value(i, -1));
+            add(removed ? Mark::Kind::Removed : Mark::Kind::Kept, target.places.at(place), i, item, {});
         }
+    }
+    for (int i = 0; i < m_hidden.size(); ++i) {
+        const QJsonValue part = m_hidden.at(i);
+        // Notes and links have an area, but their text is not on the page.
+        const QString text = part["optional"_L1].toBool() ? part["text"_L1].toString() : QString();
+        add(Mark::Kind::Hidden, part["areas"_L1].toArray(), -1, rowOfHidden.value(i, -1),
+            text.split(u'\n', Qt::SkipEmptyParts));
     }
     Q_EMIT marksChanged();
 }
 
-void Document::setAccepted(int finding, bool accepted)
+void Document::setTicked(int item, bool ticked)
 {
-    if (finding < 0 || finding >= m_accepted.size() || m_accepted.at(finding) == accepted) {
+    if (item < 0 || item >= m_rows.size()) {
         return;
     }
-    m_accepted[finding] = accepted;
-    Q_EMIT acceptedChanged();
+    const Row row = m_rows.at(item);
+    for (const int index : targetsOf(row)) {
+        QList<bool> &places = m_targets[index].ticked;
+        if (row.kind == Row::Kind::Place) {
+            places[row.place] = ticked;
+        } else {
+            places.fill(ticked);
+        }
+    }
+    updateTicks();
     updateMarks();
+}
+
+void Document::setExpanded(int item, bool expanded)
+{
+    if (item < 0 || item >= m_rows.size()) {
+        return;
+    }
+    const Row row = m_rows.at(item);
+    if (row.kind == Row::Kind::Group) {
+        m_groups[row.index].expanded = expanded;
+    } else if (row.kind == Row::Kind::Target) {
+        m_targets[row.index].expanded = expanded;
+    }
+    updateItems();
+}
+
+void Document::setPart(int item, Part part)
+{
+    if (item < 0 || item >= m_rows.size()) {
+        return;
+    }
+    for (const int index : targetsOf(m_rows.at(item))) {
+        m_targets[index].part = part;
+    }
+    updateItems();
 }
 
 void Document::setRemoveUnseenText(bool remove)
 {
     if (m_removeUnseenText != remove) {
         m_removeUnseenText = remove;
-        Q_EMIT acceptedChanged();
+        Q_EMIT ticksChanged();
     }
 }
 
 void Document::addTerm(const QString &text)
 {
     const QString term = text.trimmed();
-    const bool known = std::ranges::any_of(m_additions, [&term](const Addition &addition) {
-        return addition.text == term;
+    const bool known = std::ranges::any_of(m_targets, [&term](const Target &target) {
+        return target.typed && target.text == term;
     });
     if (term.isEmpty() || known || m_state != State::Ready) {
         return;
@@ -327,8 +591,14 @@ void Document::addTerm(const QString &text)
             Q_EMIT notice(Texts::error(answer.error));
             return;
         }
-        m_additions.append(
-            {.text = term, .count = answer.result["count"_L1].toInt(), .areas = answer.result["areas"_L1].toArray()});
+        Target target;
+        target.text = term;
+        target.typed = true;
+        for (const QJsonValue place : answer.result["places"_L1].toArray()) {
+            target.places.append(place.toArray());
+        }
+        target.ticked.fill(true, target.places.size());
+        m_targets.append(target);
         updateItems();
     });
 }
@@ -350,16 +620,27 @@ void Document::addBox(int page, const QRectF &area)
                            {u"y0"_s, box.top()},
                            {u"x1"_s, box.right()},
                            {u"y1"_s, box.bottom()}};
-    m_additions.append({.text = {}, .count = 0, .areas = {json}});
+    m_boxes.append(json);
     updateItems();
 }
 
 void Document::removeItem(int item)
 {
-    if (item >= 0 && item < m_additions.size()) {
-        m_additions.removeAt(item);
-        updateItems();
+    if (item < 0 || item >= m_rows.size()) {
+        return;
     }
+    const Row row = m_rows.at(item);
+    if (row.kind == Row::Kind::Box) {
+        m_boxes.removeAt(row.index);
+    } else if (row.kind == Row::Kind::Target && m_targets.at(row.index).typed) {
+        m_targets.removeAt(row.index);
+        for (Group &group : m_groups) {
+            for (int &target : group.targets) {
+                target -= target > row.index ? 1 : 0;
+            }
+        }
+    }
+    updateItems();
 }
 
 int Document::itemAt(int page, QPointF point) const
@@ -373,23 +654,29 @@ int Document::itemAt(int page, QPointF point) const
 QJsonObject Document::job(bool usePictures) const
 {
     QJsonArray terms;
-    QJsonArray areas;
-    for (const Addition &addition : m_additions) {
-        if (addition.text.isEmpty()) {
-            areas.append(addition.areas.first());
-        } else {
-            terms.append(addition.text);
-        }
-    }
     QJsonArray found;
-    for (int i = 0; i < m_findings.size(); ++i) {
-        if (m_accepted.at(i)) {
-            found.append(m_findings.at(i)["text"_L1]);
+    QJsonArray keep;
+    for (const Target &target : m_targets) {
+        // The first area is enough for the engine to know the place.
+        QJsonArray removed;
+        QJsonArray kept;
+        for (int i = 0; i < target.places.size(); ++i) {
+            (target.ticked.at(i) ? removed : kept).append(target.places.at(i).first());
+        }
+        if (!removed.isEmpty() || target.places.isEmpty()) {
+            const QJsonObject entry{{u"text"_s, target.text},
+                                    {u"places"_s, kept.isEmpty() ? QJsonArray() : removed},
+                                    {u"kept_characters"_s, keptCharacters(target.text, target.part)}};
+            (target.typed ? terms : found).append(entry);
+        }
+        if (!kept.isEmpty()) {
+            keep.append(QJsonObject{{u"text"_s, target.text}, {u"places"_s, removed.isEmpty() ? QJsonArray() : kept}});
         }
     }
     return {{u"terms"_s, terms},
             {u"found"_s, found},
-            {u"areas"_s, areas},
+            {u"keep"_s, keep},
+            {u"areas"_s, m_boxes},
             {u"hidden_text"_s, m_removeUnseenText && hasUnseenText()},
             {u"flatten"_s, usePictures}};
 }
@@ -557,9 +844,9 @@ QVariantList Document::items() const
     return m_items;
 }
 
-QList<bool> Document::accepted() const
+QList<int> Document::ticks() const
 {
-    return m_accepted;
+    return m_ticks;
 }
 
 bool Document::hasUnseenText() const

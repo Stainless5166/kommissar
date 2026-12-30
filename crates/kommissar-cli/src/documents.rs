@@ -15,6 +15,7 @@ use kommissar_model::{
 use tempfile::NamedTempFile;
 
 use crate::options::{self, Options, kind_name};
+use crate::settings;
 
 /// Why a command stopped.
 enum Stop {
@@ -90,7 +91,7 @@ fn add_findings(program: &Path, input: &mut File, options: &Options) -> Result<J
         let file = input.try_clone().map_err(failed("cannot read the file"))?;
         let scan = find(program, file, &options.find)?;
         input.rewind().map_err(failed("cannot read the file"))?;
-        job.found = scan.findings.into_iter().map(|f| f.text).collect();
+        job.found = scan.findings.into_iter().map(|f| f.text.into()).collect();
     }
     if job.is_empty() {
         return Err(Stop::Failed(
@@ -251,7 +252,11 @@ fn print_scan(scan: &Scan, show: bool) {
                 "NOT RUN: names and context on pages {}",
                 pages(|p| p.language)
             ),
-            Stage::Ocr => println!("NOT RUN: text recognition on pages {}", pages(|p| p.ocr)),
+            Stage::Ocr => println!(
+                "NOT RUN: text recognition on pages {} ({})",
+                pages(|p| p.ocr),
+                settings::ocr_note()
+            ),
         }
     }
 }

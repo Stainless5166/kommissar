@@ -5,10 +5,12 @@
 //! order it was drawn, and in the order it appears on the page.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use aho_corasick::AhoCorasick;
-use kommissar_model::Refusal;
+use hayro_interpret::kurbo::Rect;
+use kommissar_model::{Area, Job, Refusal, Target};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::analyse::Glyph;
@@ -20,52 +22,175 @@ const SHORTEST_IN_DATA: usize = 4;
 pub(crate) struct Terms {
     /// In simplified form. Can be empty.
     texts: Vec<String>,
+    rules: Vec<Rule>,
     /// Finds all terms at once. Its patterns are the terms, by index.
     search: AhoCorasick,
 }
 
+/// What to do with the occurrences of a text.
+struct Rule {
+    keep: bool,
+    /// Only the occurrences in one of these, if there are any.
+    places: Vec<Area>,
+    /// For each byte of the simplified text, whether its character stays.
+    kept_bytes: Vec<bool>,
+}
+
+#[derive(Default)]
 pub(crate) struct Matches {
-    /// Matches per term.
+    /// Matches per term from which something has to go.
     pub counts: Vec<u32>,
-    /// For each character, whether it belongs to a match.
+    /// Matches per term, including those inside a text that is kept.
+    pub present: Vec<u32>,
+    /// For each character, whether it has to go.
     pub matched: Vec<bool>,
 }
 
+/// One occurrence of a text: its characters in ascending order.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Occurrence {
+    glyphs: Vec<usize>,
+    /// Those of them that go.
+    going: Vec<usize>,
+}
+
 impl Terms {
-    pub fn new<'a>(terms: impl IntoIterator<Item = &'a str>) -> Result<Self> {
-        let texts: Vec<String> = terms.into_iter().map(|t| simplify(t).collect()).collect();
+    /// The texts of a job: what goes, in the order of [`Job::texts`], then what
+    /// stays.
+    pub fn of(job: &Job) -> Result<Self> {
+        let remove = job.texts().map(|t| (t, false));
+        let terms = Self::new(remove.chain(job.keep.iter().map(|t| (t, true))))?;
+        // A text without letters or digits would silently do nothing.
+        if job.texts().next().is_some() && terms.is_empty() {
+            return Err(Refusal::BadJob);
+        }
+        Ok(terms)
+    }
+
+    pub fn new<'a>(targets: impl IntoIterator<Item = (&'a Target, bool)>) -> Result<Self> {
+        let mut texts = Vec::new();
+        let mut rules = Vec::new();
+        for (target, keep) in targets {
+            let text: String = simplify(&target.text).collect();
+            rules.push(Rule {
+                keep,
+                places: target.places.clone(),
+                kept_bytes: kept_bytes(target, &text)?,
+            });
+            texts.push(text);
+        }
         // Fails only if there are far too many.
         let search = AhoCorasick::new(&texts).map_err(|_| Refusal::TooLarge)?;
-        Ok(Self { texts, search })
+        Ok(Self {
+            texts,
+            rules,
+            search,
+        })
     }
 
-    /// Whether there is nothing to look for.
+    /// The texts that must not be anywhere in a finished file, so without those
+    /// that stay in some places or as part of something else.
+    pub fn without_exceptions(&self, job: &Job) -> Result<Self> {
+        let kept: Vec<&String> = (self.texts.iter().zip(&self.rules))
+            .filter(|(_, rule)| rule.keep)
+            .map(|(text, _)| text)
+            .collect();
+        let strict = job.texts().zip(&self.texts).filter(|(target, text)| {
+            target.places.is_empty() && !kept.iter().any(|k| k.contains(*text))
+        });
+        Self::new(strict.map(|(target, _)| (target, false)))
+    }
+
+    /// Whether there is nothing to remove.
     pub fn is_empty(&self) -> bool {
-        self.texts.iter().all(String::is_empty)
+        let mut texts = self.texts.iter().zip(&self.rules);
+        texts.all(|(text, rule)| rule.keep || text.is_empty())
     }
 
-    pub fn find(&self, glyphs: &[Glyph], skip: impl Fn(usize) -> bool) -> Matches {
+    /// Decides about every character of a page.
+    pub fn find(&self, page: u32, glyphs: &[Glyph], skip: impl Fn(usize) -> bool) -> Matches {
+        let found = self.search_page(page, glyphs, skip);
+        // Which kept texts each character belongs to.
+        let mut kept: HashMap<usize, Vec<(&[usize], bool)>> = HashMap::new();
+        for (rule, occurrences) in self.rules.iter().zip(&found) {
+            for occurrence in occurrences.iter().filter(|_| rule.keep) {
+                for glyph in &occurrence.glyphs {
+                    let entry = (occurrence.glyphs.as_slice(), !rule.places.is_empty());
+                    kept.entry(*glyph).or_default().push(entry);
+                }
+            }
+        }
+        let mut matches = Matches {
+            matched: vec![false; glyphs.len()],
+            ..Matches::default()
+        };
+        for (rule, occurrences) in self.rules.iter().zip(&found).filter(|(r, _)| !r.keep) {
+            let placed = !rule.places.is_empty();
+            let is_kept = |glyphs: &[usize]| {
+                let around = glyphs.first().and_then(|g| kept.get(g));
+                around.into_iter().flatten().any(|(outer, outer_placed)| {
+                    let contains = glyphs.iter().all(|g| outer.binary_search(g).is_ok());
+                    contains && (*outer_placed || !placed)
+                        // The same text: only the narrower choice can keep it.
+                        && (outer.len() > glyphs.len() || (*outer_placed && !placed))
+                })
+            };
+            let mut count = 0;
+            for occurrence in occurrences.iter().filter(|o| !is_kept(&o.glyphs)) {
+                count += u32::from(!occurrence.going.is_empty());
+                for glyph in &occurrence.going {
+                    matches.matched[*glyph] = true;
+                }
+            }
+            matches.counts.push(count);
+            matches.present.push(number(occurrences.len()));
+        }
+        matches
+    }
+
+    /// The characters of every occurrence of the first text.
+    pub fn occurrences_of_first(&self, page: u32, glyphs: &[Glyph]) -> Vec<Vec<usize>> {
+        let found = self.search_page(page, glyphs, |_| false).into_iter().next();
+        let glyphs = found.into_iter().flatten().map(|o| o.glyphs);
+        glyphs.collect()
+    }
+
+    /// Every occurrence of each text, in the places where it is wanted.
+    fn search_page(
+        &self,
+        page: u32,
+        glyphs: &[Glyph],
+        skip: impl Fn(usize) -> bool,
+    ) -> Vec<Vec<Occurrence>> {
         let drawn: Vec<usize> = (0..glyphs.len()).filter(|i| !skip(*i)).collect();
         let visual = lines(glyphs, &drawn).concat();
-        let mut found: Vec<Vec<Vec<usize>>> = vec![Vec::new(); self.texts.len()];
+        let mut found: Vec<Vec<Occurrence>> = self.texts.iter().map(|_| vec![]).collect();
         for order in [&drawn, &visual] {
             let (text, owners) = characters(glyphs, order);
             for (term, range) in self.occurrences(&text) {
-                let mut owners = owners[range].to_vec();
-                owners.sort_unstable();
-                owners.dedup();
-                found[term].push(owners);
+                let rule = &self.rules[term];
+                let owners = &owners[range];
+                let bytes = owners.iter().zip(&rule.kept_bytes);
+                // A ligature goes unless all of it stays.
+                let mut going: Vec<usize> = bytes.filter(|(_, k)| !**k).map(|(g, _)| *g).collect();
+                let mut glyphs_of = owners.to_vec();
+                for list in [&mut going, &mut glyphs_of] {
+                    list.sort_unstable();
+                    list.dedup();
+                }
+                if rule.applies_at(page, glyphs, &glyphs_of) {
+                    found[term].push(Occurrence {
+                        glyphs: glyphs_of,
+                        going,
+                    });
+                }
             }
         }
-        let mut matched = vec![false; glyphs.len()];
-        let mut count = |found: &mut Vec<Vec<usize>>| {
-            found.sort();
-            found.dedup();
-            found.iter().flatten().for_each(|i| matched[*i] = true);
-            number(found.len())
-        };
-        let counts = found.iter_mut().map(&mut count).collect();
-        Matches { counts, matched }
+        for occurrences in &mut found {
+            occurrences.sort();
+            occurrences.dedup();
+        }
+        found
     }
 
     /// Whether data contains a term. Very short terms are ignored, because
@@ -93,6 +218,40 @@ impl Terms {
         let all = self.search.find_overlapping_iter(text);
         all.filter(|m| !m.is_empty())
             .map(|m| (m.pattern().as_usize(), m.range()))
+    }
+}
+
+impl Rule {
+    fn applies_at(&self, page: u32, glyphs: &[Glyph], occurrence: &[usize]) -> bool {
+        self.places.is_empty()
+            || occurrence.iter().any(|glyph| {
+                let glyph = &glyphs[*glyph];
+                let centre = glyph.transform.transform_rect_bbox(glyph.cell()).center();
+                self.places
+                    .iter()
+                    .any(|a| a.page == page && Rect::new(a.x0, a.y0, a.x1, a.y1).contains(centre))
+            })
+    }
+}
+
+/// Maps the characters that stay to the simplified text.
+fn kept_bytes(target: &Target, simplified: &str) -> Result<Vec<bool>> {
+    if target.kept_characters.is_empty() {
+        return Ok(vec![false; simplified.len()]);
+    }
+    let mut bytes = Vec::new();
+    for (index, character) in (0..).zip(target.text.chars()) {
+        let kept = target.kept_characters.contains(&index);
+        let length: usize = simplify(character.encode_utf8(&mut [0; 4]))
+            .map(char::len_utf8)
+            .sum();
+        bytes.resize(bytes.len() + length, kept);
+    }
+    // They differ if characters only have a meaning together.
+    if bytes.len() == simplified.len() {
+        Ok(bytes)
+    } else {
+        Err(Refusal::BadJob)
     }
 }
 
@@ -179,7 +338,7 @@ pub(crate) fn lines(glyphs: &[Glyph], indices: &[usize]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hayro_interpret::kurbo::{Affine, Rect};
+    use hayro_interpret::kurbo::Affine;
 
     fn glyph(c: char, x: f64, y: f64) -> Glyph {
         Glyph {
@@ -200,7 +359,8 @@ mod tests {
     }
 
     fn count(term: &str, glyphs: &[Glyph]) -> u32 {
-        Terms::new([term]).unwrap().find(glyphs, |_| false).counts[0]
+        let terms = Terms::new([(&term.into(), false)]).unwrap();
+        terms.find(1, glyphs, |_| false).counts[0]
     }
 
     #[test]

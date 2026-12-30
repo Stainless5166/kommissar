@@ -54,6 +54,10 @@ pub(crate) fn parse(
                 let term = value()?.to_str().ok_or("--term is not valid text")?;
                 options.job.terms.push(term.into());
             }
+            Some("--keep") => {
+                let text = value()?.to_str().ok_or("--keep is not valid text")?;
+                options.job.keep.push(text.into());
+            }
             Some("--terms-file") => {
                 let text = lines(value()?)?;
                 let terms = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -70,7 +74,7 @@ pub(crate) fn parse(
         }
     }
     options.input = input.ok_or("no file given")?;
-    if options.job.terms.iter().any(|t| t.trim().is_empty()) {
+    if options.job.terms.iter().any(|t| t.text.trim().is_empty()) {
         return Err("--term is empty".into());
     }
     Ok(options)
@@ -126,7 +130,8 @@ mod tests {
         ]);
         let options = options.unwrap();
         assert_eq!(options.input, PathBuf::from("in.pdf"));
-        assert_eq!(options.job.terms, ["-x", "Anna", "Bob"]);
+        let terms: Vec<_> = options.job.terms.iter().map(|t| &t.text).collect();
+        assert_eq!(terms, ["-x", "Anna", "Bob"]);
         assert_eq!(
             (options.job.areas[0].page, options.job.areas[0].x1),
             (2, 3.5)

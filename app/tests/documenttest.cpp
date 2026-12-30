@@ -7,6 +7,12 @@
 
 using namespace Qt::StringLiterals;
 
+/** Takes a scan that did not come from the engine. */
+class ScanReader : public Document {
+public:
+    using Document::readScan;
+};
+
 /** Uses the real engine, which is next to this program. */
 class DocumentTest : public QObject {
     Q_OBJECT
@@ -57,8 +63,9 @@ private Q_SLOTS:
     {
         Document document;
         openLetter(document);
-        QCOMPARE(document.accepted(), QList<bool>(3, true));
-        document.setAccepted(0, false);
+        QCOMPARE(document.ticks().first(3), QList<int>(3, Qt::Checked));
+        document.setTicked(0, false);
+        QCOMPARE(document.ticks().constFirst(), Qt::Unchecked);
         document.addTerm(u"zebedee quill"_s);
         document.addTerm(u"zebedee quill"_s);
         QTRY_COMPARE(document.items().constFirst().toMap()[u"title"_s], u"zebedee quill"_s);
@@ -118,6 +125,115 @@ private Q_SLOTS:
         const QSignalSpy notices(&document, &Document::notice);
         document.addTerm(u" - "_s);
         QTRY_COMPARE(notices.size(), 1);
+    }
+
+    void groupsCanBeOpenedAndDecidedInPart()
+    {
+        const auto area = [](int page, int top) {
+            return QJsonObject{{u"page"_s, page}, {u"x0"_s, 10}, {u"y0"_s, top}, {u"x1"_s, 50}, {u"y1"_s, top + 10}};
+        };
+        const auto finding = [](const QString &text, const QJsonArray &areas) {
+            QJsonArray places;
+            for (const QJsonValue one : areas) {
+                places.append(QJsonArray{one});
+            }
+            return QJsonObject{{u"kind"_s, u"phone"_s}, {u"text"_s, text}, {u"places"_s, places}};
+        };
+        const QJsonObject scan{
+            {u"findings"_s,
+             QJsonArray{finding(u"Ann Lee"_s, {area(1, 0), area(2, 0)}), finding(u"555"_s, {area(1, 20)}),
+                        finding(u"1 High Street"_s, {area(1, 40)})}},
+            {u"entities"_s,
+             QJsonArray{QJsonObject{{u"name"_s, u"Ann Lee"_s}, {u"findings"_s, QJsonArray{0, 1}}},
+                        QJsonObject{{u"name"_s, QJsonValue::Null},
+                                    {u"shared_by"_s, QJsonArray{u"Ann Lee"_s, u"Bob Ray"_s}},
+                                    {u"findings"_s, QJsonArray{2}}}}},
+        };
+        ScanReader document;
+        document.readScan(scan);
+        const auto titles = [&document] {
+            QStringList titles;
+            for (const QVariant &item : document.items()) {
+                titles << item.toMap()[u"title"_s].toString();
+            }
+            return titles;
+        };
+        // The address is not among what belongs to Ann.
+        QCOMPARE(titles(), (QStringList{u"Ann Lee"_s, u"Ann Lee"_s, u"555"_s, u"1 High Street"_s, u"1 High Street"_s}));
+        QCOMPARE(document.items().at(3).toMap()[u"details"_s], u"Shared by Ann Lee, Bob Ray"_s);
+        QCOMPARE(document.ticks(), QList<int>(5, Qt::Checked));
+
+        // One place of one text, which makes everything above it partly ticked.
+        document.setExpanded(1, true);
+        QCOMPARE(titles().mid(1, 3), (QStringList{u"Ann Lee"_s, u"Place 1"_s, u"Place 2"_s}));
+        document.setTicked(3, false);
+        using enum Qt::CheckState;
+        QCOMPARE(document.ticks(),
+                 (QList<int>{PartiallyChecked, PartiallyChecked, Checked, Unchecked, Checked, Checked, Checked}));
+        QCOMPARE(document.itemAt(2, QPointF(20, 5)), 3);
+
+        // The whole person. The shared address does not change.
+        document.setTicked(0, false);
+        QCOMPARE(document.ticks(),
+                 (QList<int>{Unchecked, Unchecked, Unchecked, Unchecked, Unchecked, Checked, Checked}));
+        document.setExpanded(0, false);
+        QCOMPARE(titles().size(), 3);
+        QCOMPARE(document.itemAt(2, QPointF(20, 5)), 0);
+    }
+
+    void showsThatAKeptTextProtectsWhatIsInsideIt()
+    {
+        Document document;
+        openLetter(document);
+        document.addTerm(u"quill"_s);
+        QTRY_COMPARE(document.items().constFirst().toMap()[u"title"_s], u"quill"_s);
+        const auto removed = [&document] {
+            return std::ranges::count_if(document.marks(), [](const Document::Mark &mark) {
+                return mark.kind == Document::Mark::Kind::Removed && mark.target == 3;
+            });
+        };
+        // Twice as a name, and in the email address.
+        QCOMPARE(removed(), 3);
+        document.setTicked(2, false);
+        QCOMPARE(document.items().at(2).toMap()[u"title"_s], u"z.quill@example.org"_s);
+        QCOMPARE(removed(), 2);
+
+        document.clean();
+        QTRY_VERIFY(!document.isCleaning());
+        const Document *result = document.result();
+        QVERIFY(result);
+        QTRY_VERIFY(!result->isScanning());
+        QTRY_COMPARE(result->check(), Document::Check::Passed);
+        QVERIFY(hasItem(*result, u"Personal data"_s, u"z.quill@example.org"_s));
+    }
+
+    void removesPartsAndSinglePlaces()
+    {
+        Document document;
+        openLetter(document);
+        document.addTerm(u"Zebedee Quill"_s);
+        QTRY_COMPARE(document.items().constFirst().toMap()[u"title"_s], u"Zebedee Quill"_s);
+        document.setExpanded(0, true);
+        document.setTicked(2, false);
+        document.setPart(0, Document::Part::LastInitial);
+        QVERIFY(document.items().constFirst().toMap()[u"details"_s].toString().contains(u"initial stays"_s));
+        document.clean();
+        QTRY_VERIFY(!document.isCleaning());
+        QCOMPARE(document.cleanError(), QString());
+        Document *result = document.result();
+        QVERIFY(result);
+        QTRY_COMPARE(result->check(), Document::Check::Passed);
+        QTRY_COMPARE(result->state(), Document::State::Ready);
+        // Once in full, and the initial of the other.
+        QTRY_VERIFY(!result->isScanning());
+        const qsizetype before = result->items().size();
+        result->addTerm(u"Zebedee Quill"_s);
+        QTRY_COMPARE(result->items().size(), before + 1);
+        QCOMPARE(result->items().constFirst().toMap()[u"details"_s], u"Found once · page 1"_s);
+        result->addTerm(u"Q"_s);
+        QTRY_COMPARE(result->items().size(), before + 2);
+        QCOMPARE(result->items().at(1).toMap()[u"title"_s], u"Q"_s);
+        QCOMPARE(result->items().at(1).toMap()[u"details"_s], u"Found 2 times · page 1"_s);
     }
 
     void explainsWhatItCannotOpen()

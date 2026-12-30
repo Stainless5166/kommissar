@@ -65,8 +65,7 @@ codes, so document text cannot reach a log through them. The example messages in
 `protocol/examples` are read by both the Rust and the C++ tests, which keeps the
 two implementations in step.
 
-Requests so far: `hello`, `scan`, `redact` and `verify`. Planned: `open` and
-`render`. To cancel, the parent stops the worker. Documents are passed as
+Requests: `hello`, `open`, `page`, `find`, `scan`, `redact` and `verify`. To cancel, the parent stops the worker. Documents are passed as
 descriptors 3 (input) and 4 (output), announced by `kommissar worker --files N`.
 
 The system-call list depends on the C library, not only on our code: a newer
@@ -135,7 +134,7 @@ Rules:
 - A **passage** is text in reading order that knows where each character is. The
   scan and the redactor use the same code to order the characters.
 - A **finding** is one text with every place it occurs. Accepting it removes that
-  text everywhere in the document. Rejecting single places is not possible yet.
+  text in every place, unless the user excludes some (see Decisions).
 - Findings go back to the redactor as text, not as positions. The redactor looks
   for them itself and refuses the job if one is not there, so a scan of another
   or a changed file cannot lead to a file that only seems clean.
@@ -145,29 +144,64 @@ Rules:
   shown to the user and must not be logged; `kommissar scan` prints them only
   with `--show`. An answer that is too large is an error, never cut short.
 
-### Decisions (planned)
+### Decisions
 
-So far a finding is removed everywhere or kept everywhere. The review needs more
-than that, in both directions: a request for access to records, for example,
-keeps everything about one person and removes everybody else. A decision will
-have three parts:
+A decision is made for a single place, a text wherever it occurs, or an entity.
+Everything that is found starts ticked, which means it will be removed. What the
+user unticks is not redacted.
 
-| Part | Values |
-|---|---|
-| Scope | One place; a text wherever it occurs; an entity; a class, such as dates or invoice numbers |
-| Action | Remove; keep; keep in part, such as the initial of a last name or the year of a date |
-| Origin | The user, a profile, or a default |
+- An **entity** is a person or organisation with all its data: spellings of the
+  name, address, numbers, dates. The language scan will propose entities; until it
+  exists, every finding is on its own.
+- Data that belongs to more than one entity, such as a shared address, belongs to
+  none of them in the list. It is an entity of its own that says who shares it
+  (`Entity::group`). A decision about a person never changes it.
+- The engine gets the outcome, not the groups. A job has texts that go and texts
+  that stay (`keep`), each for all or for single places. It locates each again
+  itself, and refuses the job if an accepted finding is not there.
+- A text that stays protects every shorter text inside it: with
+  `z.quill@example.org` kept, removing "Quill" leaves the address alone. A choice
+  for single places beats one for the whole document. In all other cases, such as
+  texts that overlap in part, removal wins.
+- Areas drawn by hand, and hidden text that is to go, are removed even where a
+  text stays. Metadata and the other parts outside the pages are never copied,
+  whatever is unticked.
+- A text can stay in part. The job names the characters, and the application
+  offers the last initial or all initials.
+- 5a applies the same rules when it searches the pages. In the other parts of the
+  file it searches for every text that has no exception.
 
-- An entity is a person or organisation with all its data: spellings of the
-  name, address, numbers, dates. The language scan proposes entities, and the
-  user can merge, split and correct them.
-- The narrowest scope wins: place, then text, then entity, then class. Between
-  equals, removal wins.
-- Every part of the interface shows the outcome for each place, and why.
-- The engine gets the outcome, not the rules: which characters of which place
-  go. It locates each place again itself, as it does now with texts.
-- 5a has to know the exceptions. It searches for a text only in the places from
-  which it had to go, and says how often it was kept elsewhere.
+Planned: classes such as all dates or invoice numbers, correcting entities by
+hand (merge, split), and profiles as another origin of decisions. The narrowest
+scope wins: place, text, entity, class.
+
+### Processors
+
+Who does an optional stage is a global setting, not one of a document. It is in
+`~/.config/kommissar/config.toml`, and `kommissar-processors` is the only code
+that reads or writes it. The application's settings page uses
+`kommissar config --json` and `--set-json`.
+
+So far there is one such stage, text recognition (`[ocr]`):
+
+| `processor` | Meaning | Settings |
+|---|---|---|
+| `off` | Default. Pages with pictures are reported as not checked | |
+| `internal` | Part of Kommissar | |
+| `tesseract` | The program installed on this computer | Program, languages |
+| `remote` | A service | Address, protocol, sign-in |
+
+**All of them are stand-ins.** They can be chosen, and their settings are checked
+(is the program installed, is the address encrypted), but none reads anything
+yet. The stage stays "not run", with the reason.
+
+- All processors are behind one trait, `TextRecognition`: the picture of a page
+  goes in, words with places come out. They never get a file.
+- They run outside the sandbox, because they start programs or use the network.
+- Passwords and tokens are never in the settings. `secret` is the name of an entry
+  in the desktop's password store. Reading that store is not built.
+- Addresses must use `https`, except on this computer.
+- Settings that are not understood are an error, never replaced by defaults.
 
 ### Optional services (planned)
 
@@ -184,7 +218,8 @@ organisation can still connect its own services to a stage:
 - A stage does not know who does its work. Built-in and connected providers
   answer the same messages, so the pipeline above does not change.
 - The worker that reads files never gets a network. A connector is a program of
-  its own, `kommissar-connect`, which gets the messages for one stage and no
+  its own, `kommissar-connect`, which will read the settings under Processors. It
+  gets the messages for one stage and no
   file. Without it installed there is no code that could send anything.
 - Nothing is connected by default. The user or administrator names each service,
   the application shows what goes where before the first time, and it marks
@@ -255,7 +290,8 @@ A redaction is accepted only if:
 
 The worker checks this before it answers. The command line then has a second
 worker, which never saw the original, check the finished file on disk, and only
-then gives it its final name. The desktop application must do the same.
+then gives it its final name. The application does the
+same, with the copy in memory instead of on disk.
 
 The redactor and verifier share `hayro`'s font handling, so a mistake there could
 hide from both. The tests therefore also read results with Poppler and MuPDF,
@@ -270,13 +306,14 @@ never linked, bundled or a build requirement for the product.
 
 ## Layout
 
-Present now: `kommissar-model`, `kommissar-detect` (placeholder), `kommissar-pdf`, `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
+Present now: `kommissar-model`, `kommissar-detect` (placeholder), `kommissar-processors` (stand-ins), `kommissar-pdf`, `kommissar-engine`, `kommissar-cli`, `kommissar-testdocs`, `app`,
 `protocol`, `ci` and `tools`. The rest is planned.
 
 ```
 crates/
   kommissar-model/      passages, findings, jobs, reports; later policies
   kommissar-detect/     patterns, context, names
+  kommissar-processors/ settings and interface for OCR and later services
   kommissar-pdf/        PDF reading, redaction, rendering
   kommissar-package/    shared ZIP+XML layer; ODF and OOXML
   kommissar-tabular/    CSV and TSV

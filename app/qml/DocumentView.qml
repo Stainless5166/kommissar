@@ -34,6 +34,14 @@ RowLayout {
         }
     }
 
+    /** Changes the list without scrolling it back to the start. */
+    function keepPosition(change: var): void {
+        const position = items.contentY;
+        change();
+        items.forceLayout();
+        items.contentY = Math.max(items.originY, Math.min(position, items.originY + items.contentHeight - items.height));
+    }
+
     Controls.ScrollView {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -273,14 +281,30 @@ RowLayout {
                         text: modelData.title
                         onClicked: view.select(index)
 
+                        leftPadding: Kirigami.Units.largeSpacing + entry.modelData.depth * Kirigami.Units.gridUnit
+
                         contentItem: RowLayout {
                             spacing: Kirigami.Units.smallSpacing
 
+                            Controls.ToolButton {
+                                visible: entry.modelData.expandable
+                                icon.name: entry.modelData.expanded ? "arrow-down" : "arrow-right"
+                                display: Controls.AbstractButton.IconOnly
+                                text: entry.modelData.expanded ? i18nc("@action:button", "Collapse") : i18nc("@action:button", "Expand")
+                                onClicked: view.keepPosition(() => view.document.setExpanded(entry.index, !entry.modelData.expanded))
+                            }
+
                             Controls.CheckBox {
-                                visible: entry.modelData.finding >= 0 && !view.isResult
-                                checked: view.document.accepted[entry.modelData.finding] ?? false
+                                visible: entry.modelData.tickable && !view.isResult
+                                checkState: view.document.ticks[entry.index] ?? Qt.Unchecked
+                                // Partly ticked is only shown, never chosen.
+                                nextCheckState: () => checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked
                                 Accessible.name: i18nc("@option:check %1 text from the document", "Remove %1", entry.modelData.title)
-                                onToggled: view.document.setAccepted(entry.modelData.finding, checked)
+                                onClicked: {
+                                    const ticked = checkState === Qt.Checked;
+                                    view.document.setTicked(entry.index, ticked);
+                                    checkState = Qt.binding(() => view.document.ticks[entry.index] ?? Qt.Unchecked);
+                                }
                             }
 
                             ColumnLayout {
@@ -303,6 +327,41 @@ RowLayout {
                                     elide: Text.ElideRight
                                     font: Kirigami.Theme.smallFont
                                     opacity: 0.75
+                                }
+                            }
+
+                            Controls.ToolButton {
+                                id: partButton
+
+                                visible: entry.modelData.part >= 0 && !view.isResult
+                                icon.name: "overflow-menu"
+                                display: Controls.AbstractButton.IconOnly
+                                text: i18nc("@action:button", "What Stays")
+                                Controls.ToolTip.text: text
+                                Controls.ToolTip.visible: hovered
+                                onClicked: partMenu.popup(partButton, 0, partButton.height)
+
+                                Controls.Menu {
+                                    id: partMenu
+
+                                    Controls.MenuItem {
+                                        text: i18nc("@option:radio", "Remove All of It")
+                                        checkable: true
+                                        checked: entry.modelData.part === Document.Nothing
+                                        onTriggered: view.keepPosition(() => view.document.setPart(entry.index, Document.Nothing))
+                                    }
+                                    Controls.MenuItem {
+                                        text: i18nc("@option:radio", "Keep the Last Initial")
+                                        checkable: true
+                                        checked: entry.modelData.part === Document.LastInitial
+                                        onTriggered: view.keepPosition(() => view.document.setPart(entry.index, Document.LastInitial))
+                                    }
+                                    Controls.MenuItem {
+                                        text: i18nc("@option:radio", "Keep All Initials")
+                                        checkable: true
+                                        checked: entry.modelData.part === Document.Initials
+                                        onTriggered: view.keepPosition(() => view.document.setPart(entry.index, Document.Initials))
+                                    }
                                 }
                             }
 

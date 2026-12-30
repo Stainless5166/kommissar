@@ -17,10 +17,30 @@ Kirigami.ApplicationWindow {
     /** Shows as soon as possible whether the engine can be used at all. */
     property WorkerClient worker: WorkerClient {}
     property Document document: Document {}
+    property Settings settings: Settings {}
     /** The original, or its clean copy once there is one. */
     readonly property Document shown: root.document.result ?? root.document
 
-    Component.onCompleted: worker.start()
+    Component.onCompleted: {
+        worker.start();
+        settings.load();
+    }
+
+    function openSettings(): void {
+        root.pageStack.pushDialogLayer(settingsPage, {}, {
+            title: i18nc("@title:window", "Settings"),
+            width: Kirigami.Units.gridUnit * 32,
+            height: Kirigami.Units.gridUnit * 26
+        });
+    }
+
+    Component {
+        id: settingsPage
+
+        SettingsPage {
+            settings: root.settings
+        }
+    }
 
     Connections {
         target: root.document
@@ -126,6 +146,13 @@ Kirigami.ApplicationWindow {
                 visible: page.isResult
                 enabled: root.shown.check === Document.Passed
                 onTriggered: saveDialog.open()
+            },
+            Kirigami.Action {
+                icon.name: "configure"
+                text: i18nc("@action:button", "Settings…")
+                shortcut: StandardKey.Preferences
+                displayHint: Kirigami.DisplayHint.AlwaysHide
+                onTriggered: root.openSettings()
             }
         ]
 

@@ -27,7 +27,9 @@ cmake --build --preset release
 
 Open or drop a PDF. The list on the right shows what looks like personal data,
 text on the pages that you cannot see, and what is hidden in the file. Type a
-name to remove it everywhere, or use *Mark Area* to draw boxes. *Create Clean
+name to remove it everywhere, or use *Mark Area* to draw boxes. What you untick
+stays. Open an entry to choose single places, or use its menu to keep initials.
+*Create Clean
 Copy* shows the result in the same way, so that you can look through it before
 you save it.
 
@@ -46,6 +48,13 @@ patterns such as email addresses and phone numbers, and no names.
 The program is `build/release/bin/kommissar`. Text inside images is not found
 either: the report lists the pages to look at. Do not rely on it for real
 documents before v1.0 without checking the result yourself.
+
+`--keep "z.quill@example.org"` leaves a text alone even where something to remove is
+part of it.
+
+`kommissar config` shows the global settings. The OCR processor can be off, built
+in, a local Tesseract or a remote service, but these are stand-ins: nothing reads
+text in pictures yet. The application has the same under *Settings*.
 
 ## Checking a change
 

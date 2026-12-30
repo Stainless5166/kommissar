@@ -2,6 +2,7 @@
 
 mod documents;
 mod options;
+mod settings;
 
 use std::process::ExitCode;
 
@@ -19,6 +20,10 @@ Commands:
              was done and what may still need a look
   verify FILE.pdf WHAT
              Search a PDF for leftovers of WHAT, and for hidden parts
+  config [--json]
+             Show the global settings, such as the OCR processor
+  config --set-json
+             Replace them with JSON from standard input
   status     Start the sandboxed engine and show what it supports
   --version  Show the version
   --help     Show this help
@@ -34,6 +39,8 @@ WHAT is any number of:
   --area PAGE:X0,Y0,X1,Y1   A rectangle on a page, in points from the top left
 
 Options:
+  --keep TEXT
+             Text that stays, even where something to remove is part of it
   --flatten  Turn pages that cannot be rewritten safely into pictures, instead
              of stopping. Their text can then no longer be selected
   --force    Replace OUT.pdf if it exists. The input is never replaced
@@ -53,6 +60,9 @@ fn main() -> ExitCode {
         [Some("scan"), ..] => documents::scan(&args[1..]),
         [Some("redact"), ..] => documents::redact(&args[1..]),
         [Some("verify"), ..] => documents::verify(&args[1..]),
+        [Some("config")] => settings::show(false),
+        [Some("config"), Some("--json")] => settings::show(true),
+        [Some("config"), Some("--set-json")] => settings::set(),
         [Some("status")] => status(),
         [Some("--version")] => {
             println!("kommissar {}", env!("CARGO_PKG_VERSION"));

@@ -11,7 +11,7 @@ use kommissar_model::{Obstacle, Refusal, Rendered};
 use crate::analyse::{PageView, Raster, Reader};
 use crate::edit::term_boxes;
 use crate::matching::Terms;
-use crate::{PageResult, Result};
+use crate::{PageResult, Result, number};
 
 const DPI: f32 = 200.0;
 /// Largest side of a page on the screen, in pixels.
@@ -25,6 +25,7 @@ pub(crate) struct Picture {
     pub page_width: f64,
     pub page_height: f64,
     pub term_matches: Vec<u32>,
+    pub terms_present: Vec<u32>,
 }
 
 /// Draws the page and blackens the areas and every match that can be located.
@@ -42,7 +43,7 @@ pub(crate) fn page(
     let (columns, rows) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     let mut pixels: Vec<u8> = pixmap.data().iter().flat_map(|p| [p.r, p.g, p.b]).collect();
 
-    let matches = terms.find(&view.glyphs, |_| false);
+    let matches = terms.find(number(index + 1), &view.glyphs, |_| false);
     let scale = f64::from(scale);
     let boxes = term_boxes(&view.glyphs, &matches.matched)
         .into_iter()
@@ -67,6 +68,7 @@ pub(crate) fn page(
         page_width: width.into(),
         page_height: height.into(),
         term_matches: matches.counts,
+        terms_present: matches.present,
     })
 }
 

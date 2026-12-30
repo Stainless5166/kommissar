@@ -22,6 +22,7 @@ kommissar-detect = { path = "crates/kommissar-detect" }
 kommissar-engine = { path = "crates/kommissar-engine" }
 kommissar-model = { path = "crates/kommissar-model" }
 kommissar-pdf = { path = "crates/kommissar-pdf" }
+kommissar-processors = { path = "crates/kommissar-processors" }
 kommissar-testdocs = { path = "crates/kommissar-testdocs" }
 landlock = "0.4.8"
 libc = "0.2.192"
@@ -32,6 +33,7 @@ seccompiler = "0.5.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
+toml = "1.2.3"
 unicode-normalization = "0.1.24"
 
 [workspace.lints.rust]

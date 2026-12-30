@@ -6,7 +6,7 @@
 //! are reported as not run.
 
 use kommissar_detect::Scanner;
-use kommissar_model::{Contents, Finding, Kind, Passage, Scan, Stage};
+use kommissar_model::{Contents, Entity, Finding, Kind, Passage, Scan, Stage};
 
 pub(crate) fn scan(contents: Contents, kinds: &[Kind]) -> Scan {
     let findings = quick(&contents.passages, kinds);
@@ -18,6 +18,9 @@ pub(crate) fn scan(contents: Contents, kinds: &[Kind]) -> Scan {
         not_run.push(Stage::Ocr);
     }
     Scan {
+        // The language scan will say who is who. Until then every finding is on
+        // its own.
+        entities: Entity::group(findings.len(), &[]),
         findings,
         pages: contents.pages,
         hidden: contents.hidden,

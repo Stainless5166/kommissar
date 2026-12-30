@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Stream};
-use kommissar_model::{Job, Leftovers, Refusal};
+use kommissar_model::{Job, Leftovers};
 
 use crate::analyse::{Reader, areas_on};
 use crate::matching::Terms;
@@ -45,17 +45,21 @@ const STANDARD_NAMES: &str = "\
 const MAX_DEPTH: usize = 64;
 
 pub(crate) fn check(input: &[u8], job: &Job) -> Result<Leftovers> {
-    let terms = Terms::new(job.texts())?;
-    if terms.is_empty() && job.texts().next().is_some() {
-        return Err(Refusal::BadJob);
-    }
+    let terms = Terms::of(job)?;
+    // The content of pages holds what is kept, often in pieces, so there only
+    // the texts without exceptions can be searched for.
+    let strict = terms.without_exceptions(job)?;
     let reader = Reader::new(input)?;
     let mut leftovers = Leftovers::default();
     for index in 0..reader.page_count() {
         let page = number(index + 1);
         let view = reader.page(index, &HashSet::new());
         let areas = areas_on(job, page);
-        if terms.find(&view.glyphs, |_| false).matched.contains(&true) {
+        if terms
+            .find(page, &view.glyphs, |_| false)
+            .matched
+            .contains(&true)
+        {
             leftovers.pages_with_terms.push(page);
         }
         if view.glyphs.iter().any(|g| g.is_in(&areas)) {
@@ -66,6 +70,7 @@ pub(crate) fn check(input: &[u8], job: &Job) -> Result<Leftovers> {
 
     let mut search = Search {
         terms: &terms,
+        strict: &strict,
         found: false,
         hidden_parts: false,
     };
@@ -81,6 +86,7 @@ pub(crate) fn check(input: &[u8], job: &Job) -> Result<Leftovers> {
 
 struct Search<'a> {
     terms: &'a Terms,
+    strict: &'a Terms,
     found: bool,
     hidden_parts: bool,
 }
@@ -154,7 +160,7 @@ impl Search<'_> {
             return;
         }
         if let Ok(data) = stream.decoded_data() {
-            self.data(&data);
+            self.found |= decodings(&data).iter().any(|t| self.strict.occur_in(t));
         }
     }
 

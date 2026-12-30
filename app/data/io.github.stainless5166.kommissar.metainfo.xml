@@ -10,7 +10,7 @@
   </developer>
   <description>
     <p>Kommissar finds personal data in documents and makes a clean copy that has been checked for leftovers. It works entirely on your own computer.</p>
-    <p>This is an early development version and cannot open documents yet.</p>
+    <p>This is an early development version. It opens PDF files, shows what is hidden in them, and removes what you mark. Names are not found automatically yet, and text in pictures is not read.</p>
   </description>
   <launchable type="desktop-id">io.github.stainless5166.kommissar.desktop</launchable>
   <url type="homepage">https://github.com/stainless5166/kommissar</url>

@@ -8,10 +8,10 @@ use kommissar_model::Obstacle;
 use lopdf::content::Operation;
 use lopdf::{Object, StringFormat};
 
-use crate::PageResult;
 use crate::analyse::{Glyph, PageView, Raster, Reader, touches};
 use crate::matching::Terms;
 use crate::normalize::{Item, Kind, State, Tree, float};
+use crate::{PageResult, number};
 
 /// Where an instruction is: page, node and item.
 pub(crate) type Place = (usize, usize, usize);
@@ -31,6 +31,8 @@ pub(crate) struct PageEdits {
     /// For each character of the page, whether it was removed.
     pub removed: Vec<bool>,
     pub term_matches: Vec<u32>,
+    /// The same, with those that are kept as part of something else.
+    pub terms_present: Vec<u32>,
     pub images_erased: u32,
     pub artwork_removed: u32,
 }
@@ -62,7 +64,7 @@ pub(crate) fn page(
         hidden[i] = tree.nodes[node].items[item].hidden;
     }
 
-    let mut matches = terms.find(&view.glyphs, |i| hidden[i]);
+    let mut matches = terms.find(number(index + 1), &view.glyphs, |i| hidden[i]);
     let mut removed: Vec<bool> = (view.glyphs.iter().enumerate())
         .map(|(i, g)| {
             let unseen = remove_unseen && g.unseen.is_some();
@@ -72,7 +74,7 @@ pub(crate) fn page(
     // Removing something brings what was around it together, and that can form
     // another match: "Ann" and "Smith" on either side of an address.
     loop {
-        let more = terms.find(&view.glyphs, |i| removed[i]);
+        let more = terms.find(number(index + 1), &view.glyphs, |i| removed[i]);
         if !more.matched.contains(&true) {
             break;
         }
@@ -86,6 +88,7 @@ pub(crate) fn page(
     }
     let mut result = PageEdits {
         term_matches: matches.counts,
+        terms_present: matches.present,
         removed,
         ..PageEdits::default()
     };

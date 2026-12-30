@@ -35,11 +35,15 @@ class Document : public QObject {
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY scanningChanged)
     /** Everything to show in the list next to the pages, sorted by section. */
     Q_PROPERTY(QVariantList items READ items NOTIFY itemsChanged)
-    /** Whether each finding is to be removed. */
-    Q_PROPERTY(QList<bool> accepted READ accepted NOTIFY acceptedChanged)
+    /**
+     * For each item, how much of it is to be removed, as Qt::CheckState.
+     *
+     * Separate from the items, so that a tick does not rebuild the list.
+     */
+    Q_PROPERTY(QList<int> ticks READ ticks NOTIFY ticksChanged)
     Q_PROPERTY(bool hasUnseenText READ hasUnseenText NOTIFY itemsChanged)
     /** Whether text on the pages that cannot be seen is to be removed. */
-    Q_PROPERTY(bool removeUnseenText READ removeUnseenText WRITE setRemoveUnseenText NOTIFY acceptedChanged)
+    Q_PROPERTY(bool removeUnseenText READ removeUnseenText WRITE setRemoveUnseenText NOTIFY ticksChanged)
 
     Q_PROPERTY(bool cleaning READ isCleaning NOTIFY cleaningChanged)
     /** Why there is no clean copy. */
@@ -71,6 +75,16 @@ public:
     };
     Q_ENUM(Check)
 
+    /** What stays when a text is removed. */
+    enum class Part {
+        Nothing,
+        /** The first letter of every word. */
+        Initials,
+        /** The first letter of the last word. */
+        LastInitial,
+    };
+    Q_ENUM(Part)
+
     /** Something to draw over a page. */
     struct Mark {
         enum class Kind {
@@ -81,7 +95,9 @@ public:
         Kind kind;
         int page;
         QRectF area;
-        /** Index in items. */
+        /** The text it belongs to, for expanding it, or -1. */
+        int target;
+        /** Index in items. For a place that is not listed, that of its text or group. */
         int item;
         /** For hidden parts, the line of text that is there. */
         QString text;
@@ -93,7 +109,12 @@ public:
     Q_INVOKABLE void open(const QUrl &url);
     Q_INVOKABLE void close();
 
-    Q_INVOKABLE void setAccepted(int finding, bool accepted);
+    /** Ticks or unticks an item with everything in it. What is not ticked stays. */
+    Q_INVOKABLE void setTicked(int item, bool ticked);
+    /** Lists what is in a group, or the single places of a text. */
+    Q_INVOKABLE void setExpanded(int item, bool expanded);
+    /** Chooses what stays of a text, or of every text in a group. */
+    Q_INVOKABLE void setPart(int item, Document::Part part);
     /** Marks a text for removal wherever it occurs. */
     Q_INVOKABLE void addTerm(const QString &text);
     /** Marks a rectangle for removal, in points from the top left. */
@@ -116,7 +137,7 @@ public:
     [[nodiscard]] bool isScanning() const;
     [[nodiscard]] QStringList warnings() const;
     [[nodiscard]] QVariantList items() const;
-    [[nodiscard]] QList<bool> accepted() const;
+    [[nodiscard]] QList<int> ticks() const;
     [[nodiscard]] bool hasUnseenText() const;
     [[nodiscard]] bool removeUnseenText() const;
     void setRemoveUnseenText(bool remove);
@@ -135,7 +156,7 @@ Q_SIGNALS:
     void stateChanged();
     void scanningChanged();
     void itemsChanged();
-    void acceptedChanged();
+    void ticksChanged();
     void marksChanged();
     void cleaningChanged();
     void resultChanged();
@@ -144,10 +165,54 @@ Q_SIGNALS:
     void notice(const QString &text);
     void saved(const QUrl &url);
 
+protected:
+    /** Takes what the engine found. */
+    void readScan(const QJsonObject &scan);
+
 private:
+    /** A text that can be removed: a finding, or one the user typed. */
+    struct Target {
+        QString text;
+        /** For a finding, its kind. */
+        QString kind;
+        bool typed = false;
+        /** The areas of every occurrence. */
+        QList<QJsonArray> places;
+        /** Whether each occurrence is to be removed. */
+        QList<bool> ticked;
+        Part part = Part::Nothing;
+        bool expanded = false;
+    };
+    /** Findings that belong together, such as those about a person. */
+    struct Group {
+        QString name;
+        QStringList sharedBy;
+        QList<int> targets;
+        bool expanded = true;
+    };
+    /** What an item in the list stands for. */
+    struct Row {
+        enum class Kind {
+            Box,
+            Group,
+            Target,
+            Place,
+            Hidden,
+        };
+        Kind kind;
+        /** Index of the box, group or target. */
+        int index;
+        int place;
+    };
+
+    [[nodiscard]] QList<int> targetsOf(const Row &row) const;
+    [[nodiscard]] Qt::CheckState tickOf(const Row &row) const;
+    /** Whether a place stays because it is inside a longer text that is kept. */
+    [[nodiscard]] bool isProtected(const Target &target, int place) const;
+    void addTarget(int index, const QString &section, int depth);
+    void updateTicks();
     void load();
     void fail(const QString &text);
-    void readScan(const QJsonObject &scan);
     void updateItems();
     void updateMarks();
     void drawNext();
@@ -171,19 +236,15 @@ private:
 
     bool m_scanning = false;
     QStringList m_warnings;
-    QJsonArray m_findings;
+    QList<Target> m_targets;
+    QList<Group> m_groups;
+    /** Rectangles the user drew. */
+    QJsonArray m_boxes;
     QJsonArray m_hidden;
-    QList<bool> m_accepted;
     bool m_removeUnseenText = true;
 
-    /** What the user added: a text with its places, or a box. */
-    struct Addition {
-        QString text;
-        int count = 0;
-        QJsonArray areas;
-    };
-    QList<Addition> m_additions;
-
+    QList<Row> m_rows;
+    QList<int> m_ticks;
     QVariantList m_items;
     QList<Mark> m_marks;
 

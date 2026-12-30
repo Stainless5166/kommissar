@@ -15,8 +15,9 @@ How it is built is covered in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    numbers, emails and identifiers.
 4. **The user decides.** Findings are suggestions with a reason and a
    confidence. Nothing is removed without review unless a batch policy says so.
-5. **Nothing leaves the machine.** No telemetry, no cloud calls. Any model
-   download is explicit and checksum-verified.
+5. **Offline and complete by default.** No telemetry, and nothing leaves the
+   machine unless the user chooses a remote service for a stage and enters its
+   address. Any model download is explicit and checksum-verified.
 6. **Originals are never modified.** Output is always a new file.
 7. **Limits are visible.** Anything Kommissar could not inspect is reported
    as "not checked", never as "clean".
@@ -47,7 +48,8 @@ and the interface and reports must not suggest that it does.
 
 - OCR. This is important and planned as v1.1 (see "After v1"). Until then,
   scanned pages can be redacted by drawing boxes, and are reported as
-  "not checked" for text.
+  "not checked" for text. The global "OCR processor" setting exists already, but
+  its choices (built in, local Tesseract, remote service) are stand-ins.
 - Standalone images, email archives, and legacy DOC, XLS and PPT files
 - PCI DSS and secrets profiles
 - Whole-disk discovery, clipboard monitoring, and server or multi-user use
@@ -86,7 +88,9 @@ rather than relying on a library's.
 
 **Progress:** the engine, both commands and the page viewer are built: it shows
 hidden parts, removes typed texts and drawn boxes, and shows the clean copy.
-Still to do: selecting text with the mouse, PDFium in CI, and fuzzing.
+Texts can be kept, removed in single places, or removed except for an initial.
+Still to do: selecting text with the mouse, cancelling a long job, PDFium in CI,
+fuzzing, and the MuPDF comparison.
 
 **Done when** the hostile PDF set leaves no marker recoverable by any of three
 independent PDF readers (Poppler, PDFium and MuPDF), and the
@@ -101,7 +105,9 @@ out; the user decides. See [Dataflow](docs/ARCHITECTURE.md#dataflow).
 Decisions get finer: for one place, a text, a person with all their data, or a
 class such as dates or invoice numbers; and to remove, to keep, or to keep in
 part, such as the initial of a last name. See
-[Decisions](docs/ARCHITECTURE.md#decisions-planned).
+[Decisions](docs/ARCHITECTURE.md#decisions). Single places, texts, keeping and
+initials work, and so does the grouping by person. What is missing is the
+language scan that recognises the persons, and decisions about classes.
 
 The stages are defined so that other providers can answer the same messages
 later. See [Optional services](docs/ARCHITECTURE.md#optional-services-planned).
@@ -153,11 +159,12 @@ application and the command line.
 
 **v1.1: OCR and scanned documents.** Find text in scanned pages and in images
 inside documents, then erase the matching pixels and any hidden text layer.
-Three v1 decisions keep this straightforward to add:
+Four v1 decisions keep this straightforward to add:
 
 - every finding points to an area on a page, whether or not text exists there;
 - M1 already erases image pixels under an area;
-- scanned pages are identified and reported from M1 onwards.
+- scanned pages are identified and reported from M1 onwards;
+- who does it is a global setting, with an interface that every processor uses.
 
 **Later: optional services.** Text recognition, language or LLM providers, context
 from an API, and an audit server, each connected to one stage by a separate
@@ -221,7 +228,7 @@ Percentages are proposed starting targets, to be confirmed against the M2 benchm
 
 Decided: MuPDF is used only as an external test tool, never shipped or linked.
 OCR follows v1. Kommissar ships two binaries, one C++ and one Rust; workers may
-later be split by file type.
+later be split by file type, and optional connectors will be a program of their own.
 
 ## Main risks
 

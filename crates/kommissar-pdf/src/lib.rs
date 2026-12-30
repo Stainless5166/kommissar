@@ -26,8 +26,8 @@ mod verify;
 use std::collections::HashSet;
 
 use kommissar_model::{
-    Area, Contents, Job, Leftovers, NotChecked, Obstacle, Occurrences, PageSize, Refusal, Rendered,
-    Report,
+    Contents, Job, Leftovers, NotChecked, Obstacle, Occurrences, PageSize, Refusal, Rendered,
+    Report, Target,
 };
 
 use analyse::{Glyph, PageView};
@@ -47,10 +47,7 @@ pub const MAX_FILE: usize = 512 * 1024 * 1024;
 /// # Errors
 /// Returns why the document was refused. No partial result is ever returned.
 pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
-    let terms = matching::Terms::new(job.texts())?;
-    if terms.is_empty() && job.texts().next().is_some() {
-        return Err(Refusal::BadJob);
-    }
+    let terms = matching::Terms::of(job)?;
     let source = Source::load(input)?;
     let original = analyse::Reader::new(input)?;
     let count = source.page_count();
@@ -65,6 +62,8 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
         dropped: source.dropped(),
         ..Report::default()
     };
+
+    let mut present = vec![0; job.texts().count()];
 
     // No images need decoding to look at the text.
     let none = HashSet::new();
@@ -107,6 +106,7 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
                     report.pages_with_missing_content.push(page);
                 }
                 add(&mut report.term_matches, &edits.term_matches);
+                add(&mut present, &edits.terms_present);
                 report.characters += number(edits.removed.iter().filter(|r| **r).count());
                 report.images_erased += edits.images_erased;
                 report.artwork_removed += edits.artwork_removed;
@@ -124,6 +124,7 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
                 let picture = flatten::page(&original, index, &view, &terms, &areas)
                     .map_err(|reason| Refusal::Page { page, reason })?;
                 add(&mut report.term_matches, &picture.term_matches);
+                add(&mut present, &picture.terms_present);
                 report.flattened.push(page);
                 expected.push(None);
                 outputs.push(PageOutput::Picture(picture));
@@ -133,7 +134,9 @@ pub fn redact(input: &[u8], job: &Job) -> Result<(Vec<u8>, Report)> {
     }
 
     report.found_matches = report.term_matches.split_off(job.terms.len());
-    if report.found_matches.contains(&0) {
+    let wanted = |target: &Target| number(target.places.len().max(1));
+    let mut found = job.found.iter().zip(&present[job.terms.len()..]);
+    if found.any(|(target, present)| *present < wanted(target)) {
         return Err(Refusal::FindingMissing);
     }
 
@@ -201,26 +204,18 @@ impl Viewer {
     /// # Errors
     /// Fails if the text has no letters or digits.
     pub fn find(&self, text: &str) -> Result<Occurrences> {
-        let terms = matching::Terms::new([text])?;
+        let terms = matching::Terms::new([(&Target::from(text), false)])?;
         if terms.is_empty() {
             return Err(Refusal::BadJob);
         }
         let mut found = Occurrences::default();
         for index in 0..self.0.page_count() {
             let glyphs = self.0.page(index, &HashSet::new()).glyphs;
-            let matches = terms.find(&glyphs, |_| false);
-            found.count += matches.counts.iter().sum::<u32>();
-            let boxes = edit::term_boxes(&glyphs, &matches.matched);
-            found.areas.extend(boxes.iter().map(|corners| {
-                let r = flatten::bounds(corners);
-                Area {
-                    page: number(index + 1),
-                    x0: r.x0,
-                    y0: r.y0,
-                    x1: r.x1,
-                    y1: r.y1,
-                }
-            }));
+            let page = number(index + 1);
+            for occurrence in terms.occurrences_of_first(page, &glyphs) {
+                let passage = passages::passage(page, &glyphs, &occurrence);
+                found.places.push(passage.locate(&(0..passage.text.len())));
+            }
         }
         Ok(found)
     }

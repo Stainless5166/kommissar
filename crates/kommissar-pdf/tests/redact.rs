@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kommissar_model::{Area, Dropped, HiddenKind, Job, Obstacle, Refusal, Report};
+use kommissar_model::{Area, Dropped, HiddenKind, Job, Obstacle, Refusal, Report, Target};
 use kommissar_pdf::{Viewer, contents, redact, verify};
 use kommissar_testdocs::{FIRST_NAME, PDF_MARKERS, Pdf, hostile_pdf, marker};
 
@@ -140,7 +140,7 @@ fn clean(input: &[u8], job: &Job) -> (Vec<u8>, Report) {
 fn removes_every_marker_from_the_hostile_pdf() {
     let names: Vec<String> = PDF_MARKERS.iter().map(|(place, _)| marker(place)).collect();
     let job = Job {
-        terms: names,
+        terms: names.into_iter().map(Into::into).collect(),
         ..Job::default()
     };
     let before = verify(&hostile_pdf(), &job).unwrap();
@@ -434,6 +434,100 @@ fn pages_are_sorted_by_what_they_need() {
     }
 }
 
+/// The place of each occurrence, as a scan or search reports it.
+fn places(input: &[u8], text: &str) -> Vec<Area> {
+    let found = Viewer::new(input).unwrap().find(text).unwrap();
+    found.places.iter().map(|p| p[0]).collect()
+}
+
+fn words(pdf: &[u8]) -> String {
+    let text = contents(pdf).unwrap().passages[0].text.clone();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn what_is_kept_protects_what_is_inside_it() {
+    let content = "BT /F 12 Tf 20 50 Td [(z.) 20 (quill@example.org by Quill)] TJ ET";
+    let input = page(content, "", &[]);
+    let mut job = terms(&["quill"]);
+    job.keep = vec!["z.quill@example.org".into()];
+    let (output, report) = clean(&input, &job);
+    assert_eq!(words(&output), "z.quill@example.org by");
+    assert_eq!(report.term_matches, [1]);
+
+    // The other way round, the longer text goes as a whole.
+    let mut job = terms(&["z.quill@example.org"]);
+    job.keep = vec!["quill".into()];
+    assert_eq!(words(&clean(&input, &job).0), "by Quill");
+
+    // A text that only overlaps protects nothing.
+    let mut job = terms(&["by Quill"]);
+    job.keep = vec!["example.org by".into()];
+    assert_eq!(words(&clean(&input, &job).0), "z.quill@example.org");
+
+    // Accepted, but kept everywhere as part of something else: not missing.
+    let input = page("BT /F 12 Tf 20 50 Td (z.quill@example.org) Tj ET", "", &[]);
+    let job = Job {
+        found: vec!["quill".into()],
+        keep: vec!["z.quill@example.org".into()],
+        ..Job::default()
+    };
+    assert_eq!(clean(&input, &job).1.found_matches, [0]);
+}
+
+#[test]
+fn single_places_can_go_or_stay() {
+    let content =
+        "BT /F 12 Tf 20 80 Td (Ann one) Tj 0 -20 Td (Ann two) Tj 0 -20 Td (Ann three) Tj ET";
+    let input = page(content, "", &[]);
+    let places = places(&input, "Ann");
+    assert_eq!(places.len(), 3);
+    let at = |places: &[Area]| Target {
+        places: places.into(),
+        ..Target::from("Ann")
+    };
+    let job = Job {
+        found: vec![at(&places[1..2])],
+        keep: vec![at(&[places[0], places[2]])],
+        ..Job::default()
+    };
+    let (output, report) = clean(&input, &job);
+    assert_eq!(words(&output), "Ann one two Ann three");
+    assert_eq!(report.found_matches, [1]);
+    // The same as an exception to a term for the whole document.
+    let mut job = terms(&["ann"]);
+    job.keep = vec![at(&places[..1])];
+    assert_eq!(words(&clean(&input, &job).0), "Ann one two three");
+    // A place where the text is not.
+    let mut elsewhere = places[1];
+    elsewhere.y0 += 500.0;
+    elsewhere.y1 += 500.0;
+    let job = Job {
+        found: vec![at(&[places[0], elsewhere])],
+        ..Job::default()
+    };
+    assert_eq!(redact(&input, &job), Err(Refusal::FindingMissing));
+}
+
+#[test]
+fn an_initial_can_stay() {
+    let input = page(
+        "BT /F 12 Tf 20 50 Td (Dear Zebedee Quill, hello) Tj ET",
+        "",
+        &[],
+    );
+    let job = Job {
+        terms: vec![Target {
+            kept_characters: vec![8],
+            ..Target::from("Zebedee Quill")
+        }],
+        ..Job::default()
+    };
+    let (output, report) = clean(&input, &job);
+    assert_eq!(words(&output), "Dear Q , hello");
+    assert_eq!(report.characters, 11);
+}
+
 /// Nothing in the test document may escape the user's eye.
 #[test]
 fn every_hidden_part_is_listed() {
@@ -511,10 +605,11 @@ fn the_viewer_draws_and_finds() {
     assert_eq!(pixels[..4], [0, 0, 255, 255]);
     assert_eq!(viewer.render(2, 300), Err(Refusal::BadJob));
     let found = viewer.find("ANN").unwrap();
-    assert_eq!((found.count, found.areas.len()), (2, 2));
+    assert_eq!(found.places.len(), 2);
     assert!(
         found
-            .areas
+            .places
+            .concat()
             .iter()
             .all(|a| a.x0 > 19.0 && a.y1 < size.height)
     );

@@ -1,8 +1,10 @@
 #include "document.h"
 #include "pageitem.h"
+#include "settings.h"
 #include "testpdf.h"
 #include "workerclient.h"
 
+#include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -21,6 +23,8 @@ using namespace Qt::StringLiterals;
 /** Loads the real window and checks what it shows. */
 class WindowTest : public QObject {
     Q_OBJECT
+
+    QTemporaryDir m_config;
 
     static bool isShown(const QQuickWindow *window, const QString &name)
     {
@@ -53,6 +57,17 @@ class WindowTest : public QObject {
         return count;
     }
 
+    static int countSettings()
+    {
+        int count = 0;
+        for (const QWindow *window : QGuiApplication::topLevelWindows()) {
+            if (const auto *quick = qobject_cast<const QQuickWindow *>(window)) {
+                count += countShown(quick->contentItem(), u"settingsMessage"_s);
+            }
+        }
+        return count;
+    }
+
     /** Saves a picture if KOMMISSAR_SCREENSHOTS names a directory. */
     static void saveScreenshot(QQuickWindow *window, const QString &name)
     {
@@ -67,6 +82,8 @@ private Q_SLOTS:
     void initTestCase()
     {
         KLocalizedString::setApplicationDomain("kommissar");
+        // Not the settings of whoever runs the tests.
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(m_config.path()));
         QQuickStyle::setStyle(u"org.kde.desktop"_s);
     }
 
@@ -80,7 +97,10 @@ private Q_SLOTS:
         QQmlApplicationEngine engine;
         connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
             for (const QQmlError &error : errors) {
-                warnings.append(error.toString());
+                // Kirigami makes pages first and shows them afterwards.
+                if (!error.description().contains(u"was not placed in the graphics scene"_s)) {
+                    warnings.append(error.toString());
+                }
             }
         });
         engine.rootContext()->setContextObject(new KLocalizedQmlContext(&engine));
@@ -122,7 +142,7 @@ private Q_SLOTS:
         document->addTerm(u"Zebedee Quill"_s);
         QTRY_COMPARE(document->items().constFirst().toMap()[u"details"_s].toString(), u"Found 2 times · page 1"_s);
         document->addBox(1, QRectF(70, 330, 130, 50));
-        document->setAccepted(1, false);
+        document->setTicked(3, false);
         // One for each: marked, found, not visible, and hidden in the file.
         QTRY_COMPARE(countShown(window->contentItem(), u"sectionHeader"_s), 4);
         saveScreenshot(window, u"original"_s);
@@ -137,6 +157,25 @@ private Q_SLOTS:
         saveScreenshot(window, u"clean"_s);
         document->discardResult();
         QTRY_VERIFY(!isShown(window, u"checkMessage"_s));
+
+        auto *settings = window->property("settings").value<Settings *>();
+        QVERIFY(settings);
+        QTRY_VERIFY(!settings->ocr().isEmpty());
+        QCOMPARE(settings->ocr()[u"processor"_s], u"off"_s);
+        QVariantMap ocr = settings->ocr();
+        ocr[u"processor"_s] = u"remote"_s;
+        settings->saveOcr(ocr);
+        QTRY_VERIFY(settings->ocrStatus().contains(u"encrypted"_s));
+        QCOMPARE(settings->errorText(), QString());
+        QVERIFY(QMetaObject::invokeMethod(window, "openSettings"));
+        QTRY_COMPARE(countSettings(), 1);
+        for (QWindow *other : QGuiApplication::topLevelWindows()) {
+            auto *dialog = qobject_cast<QQuickWindow *>(other);
+            if (dialog != nullptr && dialog != window && dialog->isVisible()) {
+                saveScreenshot(dialog, u"settings"_s);
+                dialog->close();
+            }
+        }
 
         document->open(QUrl::fromLocalFile(TestPdf::write(folder, "no PDF")));
         QTRY_VERIFY(isShown(window, u"documentFailedMessage"_s));

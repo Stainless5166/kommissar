@@ -11,6 +11,8 @@ add_library(kommissargui STATIC
     src/memoryfile.h
     src/pageitem.cpp
     src/pageitem.h
+    src/settings.cpp
+    src/settings.h
     src/texts.cpp
     src/texts.h
     src/workerclient.cpp
@@ -21,7 +23,7 @@ target_link_libraries(kommissargui PUBLIC Qt6::Core Qt6::Qml Qt6::Quick KF6::I18
 target_compile_definitions(kommissargui PRIVATE TRANSLATION_DOMAIN="kommissar")
 
 ecm_add_qml_module(kommissargui URI io.github.stainless5166.kommissar GENERATE_PLUGIN_SOURCE
-    QML_FILES qml/DocumentView.qml qml/Main.qml
+    QML_FILES qml/DocumentView.qml qml/Main.qml qml/SettingsPage.qml
 )
 ecm_finalize_qml_module(kommissargui)
 

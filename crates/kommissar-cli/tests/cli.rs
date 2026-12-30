@@ -303,3 +303,52 @@ fn covered_text_is_shown_and_removed() {
     let (_, text) = run(folder, &["scan", "out.pdf"]);
     assert!(!text.contains("covered"), "{text}");
 }
+
+#[test]
+fn settings_are_shared_through_one_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = |args: &[&str], input: &str| {
+        let mut child = kommissar(&[&["config"][..], args].concat())
+            .env("XDG_CONFIG_HOME", folder.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        (out.status.code(), text)
+    };
+    let (code, text) = config(&[], "");
+    assert!(
+        code == Some(0) && text.contains("OCR processor: off"),
+        "{text}"
+    );
+    let (code, text) = config(
+        &["--set-json"],
+        r#"{"ocr": {"processor": "remote", "remote": {"uri": "http://example.org"}}}"#,
+    );
+    assert!(
+        code == Some(0) && text.contains(r#""ocr_status":"bad_settings""#),
+        "{text}"
+    );
+    let (_, text) = config(&[], "");
+    assert!(
+        text.contains("remote (its settings are incomplete or unsafe)"),
+        "{text}"
+    );
+    // Nothing changes if the new settings are not understood.
+    let (code, _) = config(&["--set-json"], r#"{"ocr": {"processor": "cloud"}}"#);
+    assert_eq!(code, Some(1));
+    assert!(
+        config(&["--json"], "")
+            .1
+            .contains(r#""processor":"remote""#)
+    );
+}

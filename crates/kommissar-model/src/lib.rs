@@ -24,12 +24,20 @@ pub struct Job {
     /// Text to remove wherever it appears. Case, accents, spacing, hyphens and
     /// line breaks are ignored, and parts of longer words match too.
     #[serde(default)]
-    pub terms: Vec<String>,
+    pub terms: Vec<Target>,
     /// Texts of accepted findings. Removed in the same way as terms, but the
     /// job is refused if one of them is not there: the scan was then of a
     /// different document, or read it differently.
     #[serde(default)]
-    pub found: Vec<String>,
+    pub found: Vec<Target>,
+    /// Texts that stay, such as findings the user unticked.
+    ///
+    /// They protect every shorter text inside them: with an email address in
+    /// here, a name to remove stays where it is part of the address. A choice
+    /// for single places beats one for the whole document. In all other cases
+    /// of doubt, and under [`Job::areas`], removal wins.
+    #[serde(default)]
+    pub keep: Vec<Target>,
     /// Areas to erase.
     #[serde(default)]
     pub areas: Vec<Area>,
@@ -50,8 +58,31 @@ impl Job {
     }
 
     /// Every text to remove: the terms, then the accepted findings.
-    pub fn texts(&self) -> impl Iterator<Item = &str> {
-        self.terms.iter().chain(&self.found).map(String::as_str)
+    pub fn texts(&self) -> impl Iterator<Item = &Target> {
+        self.terms.iter().chain(&self.found)
+    }
+}
+
+/// A text, and which part of it a job is about.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    /// The text.
+    pub text: String,
+    /// One area for each single occurrence that is meant, or empty for all.
+    #[serde(default)]
+    pub places: Vec<Area>,
+    /// Characters of the text that stay when the rest is removed, such as the
+    /// initial of a last name. Counted from 0.
+    #[serde(default)]
+    pub kept_characters: Vec<u32>,
+}
+
+impl<T: Into<String>> From<T> for Target {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
     }
 }
 
@@ -82,10 +113,8 @@ pub struct PageSize {
 /// Where a text occurs on the pages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Occurrences {
-    /// How often it occurs.
-    pub count: u32,
-    /// Everything it covers. One occurrence can cover several areas.
-    pub areas: Vec<Area>,
+    /// Every occurrence, with one area for each line it covers.
+    pub places: Vec<Vec<Area>>,
 }
 
 /// Size of a drawn page, in pixels of four bytes: red, green, blue, unused.
@@ -104,7 +133,8 @@ pub struct Report {
     pub pages: u32,
     /// Matches removed for each term, in the order the terms were given.
     pub term_matches: Vec<u32>,
-    /// The same for the accepted findings. Never zero.
+    /// The same for the accepted findings. Zero if each is part of a text that
+    /// is kept.
     pub found_matches: Vec<u32>,
     /// Characters removed.
     pub characters: u32,
@@ -399,6 +429,8 @@ pub enum Stage {
 pub struct Scan {
     /// One entry for each different text.
     pub findings: Vec<Finding>,
+    /// The findings in groups. Each finding is in exactly one.
+    pub entities: Vec<Entity>,
     /// Size and needs of each page.
     pub pages: Vec<PageInfo>,
     /// What a reader of the pages does not see.
@@ -418,6 +450,57 @@ pub struct Finding {
     pub text: String,
     /// Every occurrence.
     pub places: Vec<Vec<Area>>,
+}
+
+/// A person or organisation as a language scan understands the document, with
+/// the findings about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    /// The most complete form of the name.
+    pub name: String,
+    /// Index of each finding about it, the name included.
+    pub findings: Vec<usize>,
+}
+
+/// Findings that the user decides about together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entity {
+    /// Name of the person or organisation, if this is one.
+    pub name: Option<String>,
+    /// Whose data this is, if it belongs to more than one.
+    pub shared_by: Vec<String>,
+    /// Index of each finding.
+    pub findings: Vec<usize>,
+}
+
+impl Entity {
+    /// Groups `count` findings.
+    ///
+    /// What belongs to several persons, such as a shared address, belongs to
+    /// none of them here. It becomes an entity of its own, so that a decision
+    /// about one person never changes what is shown of another.
+    #[must_use]
+    pub fn group(count: usize, named: &[Named]) -> Vec<Self> {
+        let owners: Vec<Vec<&Named>> = (0..count)
+            .map(|f| named.iter().filter(|n| n.findings.contains(&f)).collect())
+            .collect();
+        let persons = named.iter().map(|person| Self {
+            name: Some(person.name.clone()),
+            shared_by: vec![],
+            findings: (0..count)
+                .filter(|f| matches!(owners[*f][..], [only] if std::ptr::eq(only, person)))
+                .collect(),
+        });
+        let others = (0..count).filter(|f| owners[*f].len() != 1).map(|f| Self {
+            name: None,
+            shared_by: owners[f].iter().map(|n| n.name.clone()).collect(),
+            findings: vec![f],
+        });
+        persons
+            .filter(|p| !p.findings.is_empty())
+            .chain(others)
+            .collect()
+    }
 }
 
 /// Two independent reviews of a finished file.
@@ -469,6 +552,32 @@ mod tests {
         for reviews in [leftovers, incomplete, found] {
             assert!(!reviews.is_cleared(), "{reviews:?}");
         }
+    }
+
+    #[test]
+    fn shared_data_is_an_entity_of_its_own() {
+        let named = |name: &str, findings: &[usize]| Named {
+            name: name.into(),
+            findings: findings.into(),
+        };
+        // 0 and 1 are names, 2 is their address, 3 is a number of one of them,
+        // and 4 belongs to nobody.
+        let people = [named("Ann", &[0, 2]), named("Bob", &[1, 2, 3])];
+        let entities = Entity::group(5, &people);
+        let entity = |name: Option<&str>, shared: &[&str], findings: &[usize]| Entity {
+            name: name.map(Into::into),
+            shared_by: shared.iter().map(|s| (*s).into()).collect(),
+            findings: findings.into(),
+        };
+        assert_eq!(
+            entities,
+            [
+                entity(Some("Ann"), &[], &[0]),
+                entity(Some("Bob"), &[], &[1, 3]),
+                entity(None, &["Ann", "Bob"], &[2]),
+                entity(None, &[], &[4]),
+            ]
+        );
     }
 
     #[test]
