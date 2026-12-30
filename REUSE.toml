@@ -1,0 +1,11 @@
+version = 1
+
+[[annotations]]
+path = "**"
+SPDX-FileCopyrightText = "Kommissar contributors"
+SPDX-License-Identifier = "GPL-3.0-only"
+
+[[annotations]]
+path = "app/data/*.metainfo.xml"
+SPDX-FileCopyrightText = "Kommissar contributors"
+SPDX-License-Identifier = "CC0-1.0"

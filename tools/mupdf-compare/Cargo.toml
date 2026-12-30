@@ -1,0 +1,10 @@
+[package]
+name = "mupdf-compare"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Test-only: compares a redacted PDF with MuPDF's own redaction"
+publish = false
+
+# Deliberately outside any parent workspace, so the product never depends on it.
+[workspace]
